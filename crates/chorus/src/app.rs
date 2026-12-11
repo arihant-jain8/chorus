@@ -129,8 +129,8 @@ fn build(state: &Arc<Mutex<State>>) -> (Router, String) {
 impl Chorus {
     pub fn launch() -> (Self, Receiver<Event>) {
         // (1) OUTSIDE the thread - make the slot + whiteboard
-        let (tx, rx) = channel::<Command>();
-        let (event_tx, event_rx) = channel::<Event>();
+        let (tx, rx) = channel::<Command>(); // channel to receive msgs from the ui
+        let (event_tx, event_rx) = channel::<Event>(); // channel to send msgs to ui
         let state = Arc::new(Mutex::new(State::default()));
         let state_thread = Arc::clone(&state);
 
@@ -142,8 +142,8 @@ impl Chorus {
                 // (4) DJ loop - handle cards forever
                 match rx.recv_timeout(Duration::from_secs(1)) {
                     Ok(Command::SetSinkVolume { index, volume }) => {
-                        router.set_sink_volume(index, volume);
-                        let mut s = state_thread.lock().unwrap();
+                        router.set_sink_volume(index, volume); // change the actual audio of the device
+                        let mut s = state_thread.lock().unwrap(); // update the whiteboard
                         if let Some(sink) = s.sinks.get_mut(index) {
                             sink.volume = volume;
                         }
@@ -193,10 +193,11 @@ impl Chorus {
             }
         });
 
-        (Chorus { tx, state }, event_rx)
+        (Chorus { tx, state }, event_rx) // event_rx is read by ui
     }
 
-    pub fn state(&self) -> State {
+    // --------- Functions to send UI messages inside the audio thread loop ---------
+    pub fn get_state(&self) -> State {
         self.state.lock().unwrap().clone()
     }
 

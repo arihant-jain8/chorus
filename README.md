@@ -21,7 +21,6 @@ desktop frontend.
 ```text
 crates/
   chorus/       Core audio engine and command-line examples
-  chorus-egui/  Additional eframe/egui frontend
 desktop/
   src/          Tauri frontend (HTML, CSS, and JavaScript)
   src-tauri/    Tauri application and Rust-to-frontend commands

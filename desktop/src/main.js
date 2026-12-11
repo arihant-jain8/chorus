@@ -74,7 +74,7 @@ async function renderState(state) {
     sliderEl.oninput = (e) => {
       const v = Number(e.target.value);
       percentEl.textContent = pct(v);
-      invoke("set_volume", {index: i, volume: v });
+      invoke("set_sink_volume", {index: i, volume: v });
     };
 
     const muteEl = document.createElement("button");

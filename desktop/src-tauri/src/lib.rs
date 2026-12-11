@@ -8,27 +8,27 @@ fn greet(name: &str) -> String {
 }
 
 #[tauri::command]
-fn set_volume(index: usize, volume: f32, state: tauri::State<'_, Chorus>) {
-    state.set_sink_volume(index, volume);
+fn set_sink_volume(index: usize, volume: f32, chorus: tauri::State<'_, Chorus>) {
+    chorus.set_sink_volume(index, volume);
 }
 
 #[tauri::command]
-fn set_source_volume(volume: f32, state: tauri::State<'_, Chorus>) {
-    state.set_source_volume(volume);
+fn set_source_volume(volume: f32, chorus: tauri::State<'_, Chorus>) {
+    chorus.set_source_volume(volume);
 }
 
 #[tauri::command]
-fn set_source_mute(muted: bool, state: tauri::State<'_, Chorus>) {
-    state.set_source_mute(muted);
+fn set_source_mute(muted: bool, chorus: tauri::State<'_, Chorus>) {
+    chorus.set_source_mute(muted);
 }
 #[tauri::command]
-fn set_sink_mute(index: usize, muted: bool, state: tauri::State<'_, Chorus>) {
-    state.set_sink_mute(index, muted);
+fn set_sink_mute(index: usize, muted: bool, chorus: tauri::State<'_, Chorus>) {
+    chorus.set_sink_mute(index, muted);
 }
 
 #[tauri::command]
-fn get_state(state: tauri::State<'_, Chorus>) -> State {
-    state.state()
+fn get_state(chorus: tauri::State<'_, Chorus>) -> State {
+    chorus.get_state()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -45,7 +45,7 @@ pub fn run() {
             // ANNOUNCER thread
             std::thread::spawn(move || {
                 for _ev in events {
-                    let _ = handle.emit("state-changed", chorus_events.state());
+                    let _ = handle.emit("state-changed", chorus_events.get_state());
                 }
             });
 
@@ -53,7 +53,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             greet,
-            set_volume,
+            set_sink_volume,
             set_source_volume,
             get_state,
             set_source_mute,
