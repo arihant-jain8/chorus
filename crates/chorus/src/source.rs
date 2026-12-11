@@ -27,11 +27,7 @@ impl CaptureSource {
                     }
                 },
                 None,
-            )
-            .expect(&format!(
-                "Error while building input stream for device: {}",
-                device.to_string()
-            ));
+            )?;
 
         in_stream.play()?;
         // .expect(&format!("Error while playing input stream for device: {}", device.to_string()));

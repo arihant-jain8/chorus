@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 The project is pre-release and not yet versioned, so everything to date lives
 under **Unreleased**; it will be split into a tagged `0.1.0` at the first release.
 
-## [Unreleased](https://github.com/arihant-jain8/chorus) — 2026-11-05
+## [Unreleased](https://github.com/arihant-jain8/chorus) — 2026-12-12
 
 ### Added
 - **Multi-output audio engine.** WASAPI loopback capture (`CaptureSource`) of the
@@ -15,7 +15,7 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
 - **Actor / headless core (`Chorus`).** A dedicated audio thread owns the `!Send`
   `Router`; the UI holds a `Send + Sync + Clone` handle built from an mpsc `Command`
   channel plus an `Arc<Mutex<State>>` snapshot.
-- **Tauri v2 desktop app.** `get_state` command plus `set_volume`, `set_sink_mute`,
+- **Tauri v2 desktop app.** `get_state` command plus `set_sink_volume`, `set_sink_mute`,
   `set_source_volume`, `set_source_mute`; Control view rendering the source card
   and one card per sink.
 - **Per-sink software volume and mute**, applied in the output callback via
@@ -37,10 +37,21 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
 
 ### Changed
 - Renamed `Router::set_volume` → `Router::set_sink_volume` (and updated callers).
+- Renamed the Tauri command `set_volume` → `set_sink_volume` (command, handler
+  list, and JS `invoke`), `Chorus::state()` → `Chorus::get_state()`, and the
+  command parameter `state` → `chorus` to avoid clashing with the `State` type.
 - `serde` dependency now enables the `derive` feature explicitly, so the `chorus`
   crate builds standalone (previously relied on workspace feature unification).
 
+### Removed
+- The legacy egui frontend (`crates/chorus-egui`) and `legacy/gui.rs`; the Tauri
+  app is now the only frontend.
+
 ### Fixed
+- A sink device that failed to open crashed the app (or silently killed the audio
+  thread in debug builds). `OutputSink::new` and `CaptureSource::new` used
+  `.expect()` on stream construction; they now propagate the error with `?`, so
+  `Router::new` skips the failing sink and keeps the rest.
 - Tauri window not appearing — the engine loop ran inline in `launch()` so it
   never returned; moved `build()` + loop into a spawned thread.
 - Several `main.js` render bugs in the sink loop (event-handler casing, element

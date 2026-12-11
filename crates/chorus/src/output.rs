@@ -53,10 +53,7 @@ impl OutputSink {
                     }
                 },
                 None,
-            )
-            .expect(&format!(
-                "Error building output stream for device: {device_name}"
-            ));
+            )?;
 
         out_stream.play()?;
         // .expect(&format!("Error playing output stream for device: {}", device_name));
