@@ -52,6 +52,12 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
   thread in debug builds). `OutputSink::new` and `CaptureSource::new` used
   `.expect()` on stream construction; they now propagate the error with `?`, so
   `Router::new` skips the failing sink and keeps the rest.
+- A failed router build (no default device, device enumeration error, or source
+  stream failure) panicked the audio thread, which was most likely during a
+  re-tap while devices were changing. `build()` now returns
+  `Result<_, Box<dyn Error>>`, the audio thread holds an `Option<Router>`, and the
+  1 s tick rebuilds when the router is missing or the default changed. On
+  failure it keeps the current router and retries on the next tick.
 - Tauri window not appearing — the engine loop ran inline in `launch()` so it
   never returned; moved `build()` + loop into a spawned thread.
 - Several `main.js` render bugs in the sink loop (event-handler casing, element
