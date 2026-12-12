@@ -135,7 +135,10 @@ impl Chorus {
         std::thread::spawn(move || {
             // (2) build the booth: the thread owns ALL the cpal stuff
             let (mut router, mut source_name) = match build(&state_thread) {
-                Ok((r, source)) => (Some(r), source),
+                Ok((r, source)) => {
+                    let _ = event_tx.send(Event::DevicesChanged);
+                    (Some(r), source)
+                },
                 Err(e) => {
                     eprintln!("Initial build failed, retrying every 1s: {e}");
                     (None, String::new())

@@ -1,5 +1,5 @@
 use chorus::app::{Chorus, State};
-use tauri::{Emitter, Manager};
+use tauri::Emitter;
 
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 #[tauri::command]

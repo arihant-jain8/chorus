@@ -58,6 +58,11 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
   `Result<_, Box<dyn Error>>`, the audio thread holds an `Option<Router>`, and the
   1 s tick rebuilds when the router is missing or the default changed. On
   failure it keeps the current router and retries on the next tick.
+- UI could start empty: if the webview's first `get_state` ran before the initial
+  `build()` finished, it got the default (empty) `State`, and nothing repainted it
+  because only rebuilds sent an event. The initial build now sends
+  `Event::DevicesChanged` too.
+- Removed the unused `tauri::Manager` import (compiler warning).
 - Tauri window not appearing — the engine loop ran inline in `launch()` so it
   never returned; moved `build()` + loop into a spawned thread.
 - Several `main.js` render bugs in the sink loop (event-handler casing, element
@@ -67,9 +72,9 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
 
 ### Planned
 See `docs/ROADMAP.md` for the full list. Next up:
+- Disconnect detection and device-list change detection.
 - Smooth the UI repaint (update cards in place instead of a full rebuild).
-- Live add/remove of sinks without a full rebuild.
-- VU meters (needs events + RMS — now unblocked).
 - Start/Stop control and a device picker.
+- Tray icon with a pop-up panel.
 
 [Unreleased]: https://github.com/arihant-jain8/chorus
