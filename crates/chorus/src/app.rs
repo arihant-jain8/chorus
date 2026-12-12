@@ -179,7 +179,7 @@ impl Chorus {
                     },
 
                     Ok(Command::SetSinkMute { index, muted }) => {
-                        if let Some(r) = &mut router {
+                        if let Some(r) = &router {
                             r.set_sink_mute(index, muted);
                             let mut s = state_thread.lock().unwrap();
                             if let Some(sink) = s.sinks.get_mut(index) {

@@ -1,13 +1,18 @@
 # Chorus Roadmap
 
 Where the project is and where it's going. Shipped work is tracked in
-`../CHANGELOG.md`; this file is the forward-looking plan.
+`../CHANGELOG.md`; this file is the forward-looking plan with design notes. For a
+quick checklist of every feature and its status, open `FEATURES.md`.
 
 _Last updated: 2026-12-12_
 
-**Reference app:** Elgato Sound Capture. Its core ("send all PC audio to several
-outputs") is what Chorus already does; its per-source tabs map to per-app routing
-(Track C).
+**Reference app:** Elgato Sound Capture (discontinued, Windows-only). Its Advanced
+tab ("send all PC audio to several outputs") is what Chorus already does, except
+that the **user picks** the outputs from a list; nothing is mirrored automatically.
+Its task tabs (Team Chat, Music, PC Gaming) are preset routings, which map to
+per-app routing (Track C). It also had level meters, and checkboxes to make itself
+the default playback/recording device, because it *is* a virtual device (see
+Track V).
 
 ## Done
 
@@ -27,12 +32,16 @@ outputs") is what Chorus already does; its per-source tabs map to per-app routin
 
 ## Recommended order
 
-1. Robustness: device-list change detection (disconnects are done).
-2. Track A polish: smooth repaint, then Start/Stop + device picker.
-3. Track A: tray icon + pop-up panel.
-4. Track B: RES-1 and RES-2 (fixes an audible quality problem; the per-app mixer
-   needs it anyway).
-5. Track C (per-app routing), then NET.
+Chosen by the user on 2026-12-12. The checklist with status for every item is
+`FEATURES.md`.
+
+1. **NET** (phone over LAN), starting with NET-1 (phone as a remote). NET-2
+   introduces the sink abstraction that Track C also needs.
+2. **Track C** (per-app routing).
+3. **Track A** (app & UI), starting with the setup screen.
+4. Then Track B (audio quality), settings, Track V, Track D. Pull an item forward
+   when a feature above needs it (e.g. NET-5 needs RES-2; PAR-3 is easier after
+   RES-1). Track V step 0 is a no-code experiment that can happen any time.
 
 ## Robustness
 
@@ -41,14 +50,10 @@ outputs") is what Chorus already does; its per-source tabs map to per-app routin
   the next full rebuild; removing it properly is part of the live-add work.
 - **Identify sinks by name/ID, not position.** Removing a sink shifts later
   positions; a click in the instant before the repaint could hit the wrong sink.
-- **Device-list change detection.** The 1 s tick only watches the *default* device,
-  so a speaker plugged in or unplugged without changing the default goes unnoticed.
-  Step 1: compare the full device-name list each tick and rebuild on change (reuses
-  `build()`, retry, and the event). Step 2: add/remove a single sink without a full
-  rebuild.
-- **Open decision: fixed sinks vs live add.** The August 2026 plan froze the sink
-  list at Start (it only shrinks on disconnect). Live *adding* reverses that. Pick
-  one before building step 2 above.
+- **Live add/remove of a single sink (later).** The setup screen applies changes by
+  rebuilding the router, which briefly interrupts every mirrored device. To avoid
+  that, build only the new `OutputSink` and hand its producer to the running capture
+  callback through a lock-free channel (the "sealed closure" problem).
 - **Volume ramping.** Gain jumps to the new value in one callback, which can click
   ("zipper noise"). Step the gain toward the target over a few samples.
 
@@ -57,12 +62,29 @@ outputs") is what Chorus already does; its per-source tabs map to per-app routin
 - **Smooth the UI repaint.** `renderState` wipes and rebuilds every card
   (`sinksEl.innerHTML = ""`), so an event causes a visible flash and resets a slider
   mid-drag. Update cards in place: diff the new `State` against what's drawn.
-- **Start / Stop.** `Command::Stop` drops the `Router` (killing all streams),
-  `Command::Start` rebuilds it; wire `State.running` to the UI. On stop, restore the
-  original OS volume.
-- **Device picker.** Choose which outputs to mirror instead of "all non-default".
-  `State.devices` already exists; add UI selection + a `Command` to rebuild with the
-  chosen sink set.
+- **Setup screen (next feature).** Decided 2026-12-12: the user chooses which devices
+  to mirror, Elgato-style; newly plugged devices are *offered*, never auto-mirrored.
+  - **Case 1 — launch:** Chorus opens on a list of output devices (the default is
+    shown as the source, not selectable). Tick devices → **Start** → routing begins
+    and the control view opens. Nothing is built before Start.
+  - **Case 2 — while running:** a button returns to the list, with the current sinks
+    already ticked. Change the ticks → **Start/Apply** → the router is rebuilt with the
+    new set → back to the control view.
+  - **New-device detection:** the 1 s tick compares the full device list with
+    `State.devices`; on change it updates the list and sends `DevicesChanged`, so the
+    setup screen shows new devices live (unticked).
+  - **Engine pieces:** `launch()` no longer builds immediately; the thread holds a
+    `selected` set of device names; `Command::Start { sinks }` (and later
+    `Command::Stop`) replace "mirror everything except the default"; `build()` takes
+    the selected set; `State.running` drives which screen the UI shows.
+  - **Keep volumes across rebuilds:** remember each device's volume and mute by name,
+    and restore them in `build()`. Today every rebuild resets sinks to 0.5, unmuted.
+  - **Recommended default:** in case 2, audio keeps playing on the current sinks
+    while you're on the setup screen; only Start/Apply rebuilds.
+  - **Later (Settings):** remember the last selection, so case 1 is one click.
+  - **Stop:** drops the `Router` (killing all streams) and restores the original OS
+    volume.
+  - The old egui GUI had this setup/running two-screen flow; this brings it to Tauri.
 - **TAURI-3: tray icon + pop-up panel.** Borderless window positioned near the tray,
   shown on click, hidden on blur; launch at login; global hotkeys.
 - **TAURI-4: VU meters.** Compute RMS in each callback, push levels to the UI as
@@ -90,6 +112,31 @@ earphone can sound worse than the first.
   device's format today).
 - **Bluetooth delay compensation:** Bluetooth outputs lag wired ones by about
   100–200 ms; delay the wired sinks to line them up.
+
+## Track V — Chorus as a virtual device
+
+Today Chorus *listens in* on the real default device, so that device plays the
+original while every mirror gets a converted, slightly delayed copy. Elgato instead
+*is* the default device (a virtual one) and plays to every selected output, so all
+outputs are equal. Doing that splits Chorus in two: a small **driver** that is just
+a cable (what apps play into its output side comes out of its input side), and the
+existing **app**, which reads that input like a microphone instead of using loopback.
+Routing, sinks, events, and UI are unchanged; only the capture side changes.
+
+- **Step 0 — experiment, no code:** set an existing cable (BlackHole on macOS,
+  VB-Cable on Windows) as the default output and let Chorus mirror to every real
+  device. Same architecture as a custom driver. Capture quality is capped by the
+  cable's format.
+- **Step 1 — macOS driver:** an Audio Server plug-in, loaded by `coreaudiod` in user
+  space (a bug crashes the audio service, not the machine). C function-table API,
+  implementable from Rust via FFI. References: Apple's sample drivers; BlackHole
+  (GPL — read it, don't copy it unless Chorus is GPL). Installing needs admin;
+  distributing needs a Developer ID + notarization.
+- **Step 2 — Windows driver (if ever):** a kernel-mode audio driver (reference:
+  Microsoft's SYSVAD sample). Bugs crash the whole machine; develop in a VM with a
+  kernel debugger. Personal use works in test-signing mode; distribution needs
+  Microsoft signing with a paid EV certificate. Rust support (`windows-drivers-rs`)
+  is early-stage. Many apps skip this and ask users to install VB-Cable.
 
 ## Track C — Per-app routing (PAR)
 
