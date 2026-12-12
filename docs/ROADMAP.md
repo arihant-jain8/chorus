@@ -21,10 +21,13 @@ outputs") is what Chorus already does; its per-source tabs map to per-app routin
 - **Error recovery:** a sink that fails to open is skipped instead of crashing the
   app; a failed router build is logged and retried every second.
 - **Startup race:** the initial build announces itself, so the UI can't stay empty.
+- **Disconnect detection:** an unplugged sink raises a `dead` flag from its error
+  callback; the 1 s tick removes it from `Router` and `State` and the UI repaints.
+  The other sinks keep playing.
 
 ## Recommended order
 
-1. Robustness: disconnect detection, then device-list change detection.
+1. Robustness: device-list change detection (disconnects are done).
 2. Track A polish: smooth repaint, then Start/Stop + device picker.
 3. Track A: tray icon + pop-up panel.
 4. Track B: RES-1 and RES-2 (fixes an audible quality problem; the per-app mixer
@@ -33,9 +36,11 @@ outputs") is what Chorus already does; its per-source tabs map to per-app routin
 
 ## Robustness
 
-- **Disconnect detection.** When a stream's error callback reports
-  `DeviceNotAvailable`, signal the audio thread (atomic flag or channel; never tear
-  down inside the callback). The thread drops only that sink; the others keep playing.
+- **Orphaned producers.** After a sink is removed, the capture callback still pushes
+  into its ring buffer (nobody reads it; it fills and drops samples). Harmless until
+  the next full rebuild; removing it properly is part of the live-add work.
+- **Identify sinks by name/ID, not position.** Removing a sink shifts later
+  positions; a click in the instant before the repaint could hit the wrong sink.
 - **Device-list change detection.** The 1 s tick only watches the *default* device,
   so a speaker plugged in or unplugged without changing the default goes unnoticed.
   Step 1: compare the full device-name list each tick and rebuild on change (reuses

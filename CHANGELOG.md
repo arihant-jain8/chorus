@@ -63,6 +63,12 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
   because only rebuilds sent an event. The initial build now sends
   `Event::DevicesChanged` too.
 - Removed the unused `tauri::Manager` import (compiler warning).
+- Unplugging a mirrored device left a dead card in the UI whose controls did
+  nothing. Each `OutputSink` now carries a `dead` flag that its error callback
+  raises on `DeviceNotAvailable`; the audio thread's 1 s tick removes flagged
+  sinks from the `Router` and `State` (by position, so both lists stay aligned)
+  and sends `DevicesChanged` so the UI repaints. Other sinks keep playing.
+  Tested with real hardware for both a sink disconnect and a default-device change.
 - Tauri window not appearing — the engine loop ran inline in `launch()` so it
   never returned; moved `build()` + loop into a spawned thread.
 - Several `main.js` render bugs in the sink loop (event-handler casing, element
@@ -72,7 +78,7 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
 
 ### Planned
 See `docs/ROADMAP.md` for the full list. Next up:
-- Disconnect detection and device-list change detection.
+- Device-list change detection (new devices; disconnects are done).
 - Smooth the UI repaint (update cards in place instead of a full rebuild).
 - Start/Stop control and a device picker.
 - Tray icon with a pop-up panel.

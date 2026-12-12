@@ -9,6 +9,7 @@ pub struct OutputSink {
     _stream: cpal::Stream,
     volume: Arc<AtomicU32>,
     muted: Arc<AtomicBool>,
+    dead: Arc<AtomicBool>,
 }
 
 impl OutputSink {
@@ -23,6 +24,8 @@ impl OutputSink {
         let volume_cb = Arc::clone(&volume);
         let muted = Arc::new(AtomicBool::new(false));
         let muted_cb = Arc::clone(&muted);
+        let dead = Arc::new(AtomicBool::new(false));
+        let dead_cb = Arc::clone(&dead);
 
         let rb = HeapRb::<f32>::new(capacity);
         let (prod, mut cons) = rb.split();
@@ -48,6 +51,10 @@ impl OutputSink {
                     }
                 },
                 move |err| {
+                    // set `dead` flag as true if DeviceNotAvailable
+                    if matches!(err.kind(), cpal::ErrorKind::DeviceNotAvailable) {
+                        dead_cb.store(true, Ordering::Relaxed);
+                    }
                     if !matches!(err.kind(), cpal::ErrorKind::Xrun) {
                         eprintln!("Output stream error: {err}");
                     }
@@ -64,6 +71,7 @@ impl OutputSink {
                 _stream: out_stream,
                 volume,
                 muted,
+                dead,
             },
             prod,
         ))
@@ -79,5 +87,9 @@ impl OutputSink {
 
     pub fn set_mute(&self, m: bool) {
         self.muted.store(m, Ordering::Relaxed);
+    }
+
+    pub fn is_dead(&self) -> bool{
+        self.dead.load(Ordering::Relaxed)
     }
 }

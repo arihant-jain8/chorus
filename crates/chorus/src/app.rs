@@ -179,7 +179,7 @@ impl Chorus {
                     },
 
                     Ok(Command::SetSinkMute { index, muted }) => {
-                        if let Some(r) = &router {
+                        if let Some(r) = &mut router {
                             r.set_sink_mute(index, muted);
                             let mut s = state_thread.lock().unwrap();
                             if let Some(sink) = s.sinks.get_mut(index) {
@@ -190,8 +190,24 @@ impl Chorus {
 
                     // 1s passed with no card - did the default change?
                     Err(RecvTimeoutError::Timeout) => {
-                        let curr = cpal::default_host().default_output_device().map(|d| d.to_string());
+                        // sweep sinks that have disconnected
+                        if let Some(r) = &mut router {
+                            let removed = r.remove_dead_sink();
+                            if !removed.is_empty() {
+                                let mut s = state_thread.lock().unwrap();
+                                let mut i = 0;
+                                s.sinks.retain(|_| {
+                                    let keep = !removed.contains(&i);
+                                    i += 1;
+                                    keep
+                                });
 
+                                let _ = event_tx.send(Event::DevicesChanged);
+                            }
+                        }
+
+                        // Check for default device change
+                        let curr = cpal::default_host().default_output_device().map(|d| d.to_string());
                         let needs_rebuild = router.is_none() || curr.as_deref() != Some(&source_name);
 
                         if needs_rebuild {

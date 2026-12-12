@@ -65,9 +65,28 @@ impl Router {
         volumecontrol::AudioDevice::from_default()?.set_mute(muted)
     }
 
-    pub fn set_sink_mute(&self, index: usize, muted: bool) {
+    pub fn set_sink_mute(&mut self, index: usize, muted: bool) {
         if index < self.sinks.len() {
             self.sinks[index].set_mute(muted);
         }
+    }
+
+    /// returning positions of the sinks that are disconnected
+    /// positions because devices can have same names
+    pub fn remove_dead_sink(&mut self) -> Vec<i32> {
+        let mut removed = Vec::new();
+        let mut i = 0;
+
+        self.sinks.retain(|s| {
+            let dead = s.is_dead();
+            if dead {
+                println!("Sink disconnected, removing: {}", s.device_name);
+                removed.push(i);
+            }
+            i += 1;
+            !dead
+        });
+
+        removed
     }
 }
