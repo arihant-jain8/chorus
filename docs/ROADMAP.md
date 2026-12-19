@@ -2,7 +2,8 @@
 
 Where the project is and where it's going. Shipped work is tracked in
 `../CHANGELOG.md`; this file is the forward-looking plan with design notes. For a
-quick checklist of every feature and its status, open `FEATURES.md`.
+quick checklist of every feature and its status, open `FEATURES.md`. The concepts
+behind it all are explained in `THEORY.md`.
 
 _Last updated: 2026-12-12_
 

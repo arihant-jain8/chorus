@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 The project is pre-release and not yet versioned, so everything to date lives
 under **Unreleased**; it will be split into a tagged `0.1.0` at the first release.
 
-## [Unreleased](https://github.com/arihant-jain8/chorus) — 2026-12-12
+## [Unreleased](https://github.com/arihant-jain8/chorus) — 2026-12-19
 
 ### Added
 - **Multi-output audio engine.** WASAPI loopback capture (`CaptureSource`) of the
@@ -33,6 +33,9 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
   page documenting every struct, its fields and methods, and the audio, control,
   and event flows.
 - **Roadmap** at `docs/ROADMAP.md`.
+- **Theory notes** at `docs/THEORY.md` — every concept the project uses (audio,
+  ownership, threads, errors, actor pattern, Tauri IPC, networking, async, axum),
+  explained from scratch with collapsible details and pointers into the code.
 - **This changelog.**
 
 ### Changed

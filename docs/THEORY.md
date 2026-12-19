@@ -1,0 +1,714 @@
+# Chorus: The Theory Notes
+
+> Every concept this project leans on, explained from scratch. With jokes, because otherwise it's just a textbook and nobody reads textbooks voluntarily.
+
+**How to use this file:** each concept has a one-line summary and an analogy, plus a pointer to **where it shows up in Chorus**. The deeper explanation sits inside a collapsible ▶ block, so you can skim the headlines and open only what you need.
+
+**Status tags:** ✅ *used in Chorus today* · 🔜 *coming with NET-1*
+
+**Maintenance rule:** when a feature introduces a new concept, add it here in the same commit.
+
+---
+
+## Contents
+
+1. [Audio fundamentals](#1-audio-fundamentals)
+2. [Rust: ownership and friends](#2-rust-ownership-and-friends)
+3. [Rust: sharing between threads](#3-rust-sharing-between-threads)
+4. [Rust: errors](#4-rust-errors)
+5. [Rust: traits and type tricks](#5-rust-traits-and-type-tricks)
+6. [The engine design: the actor pattern](#6-the-engine-design-the-actor-pattern)
+7. [Tauri: the bridge between Rust and JS](#7-tauri-the-bridge-between-rust-and-js)
+8. [Networking basics](#8-networking-basics)
+9. [Async Rust](#9-async-rust)
+10. [The web server stack (NET-1)](#10-the-web-server-stack-net-1)
+
+---
+
+## 1. Audio fundamentals
+
+### Sample ✅
+**One number that says how far the speaker cone is pushed at one instant.** In Chorus, it's an `f32` between `-1.0` and `1.0`.
+
+<details><summary>▶ More</summary>
+
+Sound is air wiggling. A microphone turns the wiggle into a voltage, and the computer measures that voltage many times per second. Each measurement is a **sample**. Play the samples back in order, at the same speed, and the speaker wiggles the same way. Congratulations, that's all digital audio is. Everything else is bookkeeping.
+
+```
+ 0.0   0.4   0.7   0.4   0.0  -0.4  -0.7  -0.4   0.0     ← samples
+  ·     ·     ·     ·     ·     ·     ·     ·     ·
+       ╱‾‾‾‾‾╲                                           ← the wave they draw
+ ─────╱───────╲───────────────╱──
+                ╲_________╱
+```
+
+**Volume** is literally multiplication: `sample * 0.5` is half as loud. That's what the `*s *= vol` line in `output.rs` does. Mute is just multiplying by `0.0`. Revolutionary.
+</details>
+
+### Sample rate, channels, frames ✅
+**Sample rate** is samples per second (44 100 or 48 000). **Channels** is how many streams play together (2 = stereo). A **frame** is one sample per channel, all at the same instant.
+
+<details><summary>▶ More</summary>
+
+Stereo samples are **interleaved**: left, right, left, right...
+
+```
+ [ L0, R0, L1, R1, L2, R2, ... ]
+   └frame 0┘ └frame 1┘
+```
+
+At 48 000 Hz stereo, that's 96 000 `f32`s every second. This is why Chorus forces every sink to use the **source's** channel count and sample rate (`router.rs`). If they disagreed, the numbers would get misread, and you'd hear chipmunks or demons. (Proper resampling is Track B.)
+</details>
+
+### Audio callback ✅
+**The OS calls your function hundreds of times a second and says "fill this buffer, NOW."** The analogy is a bucket brigade: a bucket arrives, you fill it before the next one comes, no excuses.
+
+<details><summary>▶ More</summary>
+
+You don't call the speaker. **The speaker calls you.** `build_output_stream(config, data_callback, error_callback)` hands cpal a closure, and cpal runs it on a special high-priority audio thread every time the device needs more samples.
+
+**Golden rule:** the callback must be **fast and never block**. That means no locks you might wait on, no allocating, no printing in a loop, no file I/O. If you're late, the device runs out of samples and you hear a click. That's called an **underrun** (see Xrun below).
+
+**In Chorus:**
+- The **input** callback in `source.rs` receives captured samples and pushes them into every sink's ring buffer.
+- Each **output** callback in `output.rs` pops samples from its ring buffer, applies volume, and fills the rest with silence (`0.0`) if there isn't enough data.
+</details>
+
+### Latency and buffer size ✅
+**Latency is how long a sample waits between capture and playback.** Bigger buffers are safer but laggier.
+
+<details><summary>▶ More</summary>
+
+Chorus sizes each ring buffer for about **100 ms** of audio (`app.rs`, "creating a capacity for 100ms of buffer"). That's enough slack to survive a hiccup, and small enough that video and audio still feel in sync.
+</details>
+
+### Xrun (underrun / overrun) ✅
+**The buffer ran dry (underrun) or overflowed (overrun).** You hear a click or a dropout.
+
+<details><summary>▶ More</summary>
+
+These are common and usually harmless, so Chorus **ignores** `ErrorKind::Xrun` in its error callbacks and only prints the other errors. Otherwise your terminal would look like a slot machine.
+</details>
+
+### Loopback capture ✅
+**Recording what the computer is *playing*, instead of a microphone.** It's how Chorus gets "the system audio" to copy to other devices.
+
+<details><summary>▶ More</summary>
+
+- **Windows:** WASAPI loopback. You open an *input* stream on an *output* device.
+- **macOS 14.6+:** cpal 0.18 uses a **Core Audio process tap** plus an aggregate device when you open an input stream on an output device. The tap listens on the device's ID, so Chorus doesn't hear its own output on other devices. (No infinite echo. 🎉)
+</details>
+
+### Clock drift 🔜 (Track B)
+**Two devices that both claim to run at 48 000 Hz are actually slightly different.** Over minutes, one gets ahead.
+
+<details><summary>▶ More</summary>
+
+Every audio device has its own crystal clock, and no two crystals agree perfectly. If the source runs at 48 000.0 Hz and a sink at 47 998.5 Hz, the sink's buffer slowly fills up (or drains). Today the ring buffer absorbs it. Long-term, the fix is resampling (RES-1/2 in the roadmap).
+</details>
+
+---
+
+## 2. Rust: ownership and friends
+
+### Ownership ✅
+**Every value has exactly one owner. When the owner goes away, the value is dropped (freed).**
+
+<details><summary>▶ More</summary>
+
+It's like a house with one deed. You can sell it (**move**), lend out the address (**borrow**), or build a copy (**clone**). But there's always exactly one deed holder, and when they leave, the house is demolished. That's how Rust frees memory without a garbage collector and without you calling `free()`.
+
+```rust
+let a = String::from("Speakers");
+let b = a;          // the deed moves to b
+println!("{a}");    // ❌ a doesn't own anything anymore
+```
+</details>
+
+### Borrowing (`&` and `&mut`) ✅
+**Use a value without taking it.** `&x` means "look but don't touch," and `&mut x` means "you can change it, but you're the only one."
+
+<details><summary>▶ More</summary>
+
+The rule: at any moment you can have **many `&`** OR **one `&mut`**, never both. That rule is what makes data races impossible at compile time.
+
+**In Chorus:** `if let Some(r) = &router { ... }` borrows the router, so it's still there next loop iteration. Without the `&`, the `if let` would *move* the router out of the `Option`, and the next loop iteration would find nothing.
+</details>
+
+### Clone ✅
+**Make another one.** For handle-like types (`Arc`, `Sender`, `AppHandle`, `Chorus`), cloning is cheap, because you're copying a **key to the house**, not the house.
+
+<details><summary>▶ More</summary>
+
+```
+ chorus         ──► Tauri commands  ─┐
+                                     ├──► the same channel and the same shared State
+ chorus_events  ──► announcer thread ┘
+```
+
+**The most common pattern in Rust concurrency:** *clone a handle, move the clone into something long-lived.* Chorus does it with `chorus.clone()` and `app.handle().clone()`, and NET-1 will do it once per phone connection.
+</details>
+
+### Closures (and "secret structs") ✅
+**A function you write inline that can use variables from around it.** Behind the scenes, the compiler turns each closure into an unnamed struct that holds what it captured.
+
+<details><summary>▶ More</summary>
+
+```rust
+let name = String::from("Speakers");
+let greet = || println!("hello {name}");
+// the compiler secretly writes roughly:
+// struct Closure_7f3a<'a> { name: &'a String }
+```
+
+You can never type that struct's name. It's **anonymous**. Async blocks do the same trick (see §9).
+
+**How a closure captures each variable** is picked by what its body does:
+
+| Body does this with `x` | Closure captures |
+|---|---|
+| only reads it | `&x` |
+| changes it | `&mut x` |
+| gives it away (moves it) | `x` (ownership) |
+</details>
+
+### `move` ✅
+**Forces a closure to take ownership of everything it uses.** You need it whenever the closure might outlive the function that created it, like threads and spawned tasks.
+
+<details><summary>▶ More</summary>
+
+The scenario `move` prevents:
+
+```
+ main thread                         new thread
+ ───────────                         ──────────
+ name = "Speakers"
+ spawn(closure holding &name) ─────► starting...
+ function returns, name DROPPED 💀
+                                     println!("{name}") → reads freed memory 💥
+```
+
+With `move`, the value travels *inside* the closure, so nothing can drop it from under the thread.
+
+**In Chorus (`desktop/src-tauri/src/lib.rs`):**
+- The **inner** `move` (on `thread::spawn`) is required. The announcer thread lives forever and needs to own `handle`, `events`, and `chorus_events`.
+- The **outer** `move` (on `.setup`) happens to be inferred anyway, because the body gives those values away, and *you can't give away what you only borrowed*. Writing `move` makes it explicit, and it saves you if the body ever only *reads* a value (which would become a borrow and fail Tauri's `'static` requirement).
+
+**Exception:** `Copy` types (`i32`, `f32`, `bool`) are copied, not moved, so the original stays usable.
+</details>
+
+### `'static` ✅
+**"Owns everything it touches, or borrows only things that live for the whole program."** `thread::spawn`, Tauri's `.setup`, and `tokio::spawn` all require it.
+
+<details><summary>▶ More</summary>
+
+The compiler doesn't check whether your function *actually* returns. It applies a flat rule: something handed to a thread must not borrow anything that could ever die. That's why `move` and `clone` show up around every spawn.
+</details>
+
+### `Option<T>` ✅
+**A value that might not be there:** `Some(value)` or `None`. Rust's replacement for null.
+
+<details><summary>▶ More</summary>
+
+**In Chorus:** `router: Option<Router>`. When a build fails, the router is `None`, the loop keeps running, and the next tick retries. Before this, a failed build crashed the app.
+
+**Handy tools:** `if let Some(r) = &router`, `.ok_or("msg")` (turns `None` into an error), `.as_deref()` (turns `Option<String>` into `Option<&str>` for comparisons).
+</details>
+
+### `Vec::retain` ✅
+**Keep only the items for which your closure returns `true`.** It visits every item once, in order.
+
+<details><summary>▶ More</summary>
+
+**In Chorus:** `remove_dead_sink` in `router.rs` keeps the sinks that aren't dead and records the **positions** it removed. `app.rs` then removes the same positions from `State.sinks`. Positions, not names, because two identical devices can share a name.
+</details>
+
+---
+
+## 3. Rust: sharing between threads
+
+### Threads ✅
+**Separate workers running at the same time.** Chorus has several: the main/UI thread, the engine (actor) thread, the announcer thread, and cpal's audio-callback threads.
+
+<details><summary>▶ More</summary>
+
+```
+ UI thread ──Command──► engine thread ──owns──► Router (cpal streams)
+                              │
+                              └─Event──► announcer thread ──emit──► webview
+ cpal audio threads: input callback ──ring buffers──► output callbacks
+```
+</details>
+
+### `Arc<T>` ✅
+**A shared, reference-counted pointer.** Many owners, one value, and it's freed when the last owner lets go.
+
+<details><summary>▶ More</summary>
+
+`Arc::clone(&x)` just bumps a counter ("one more person has a key"). It's the "A" (atomic) version of `Rc`, which means the counter is safe to update from multiple threads.
+
+**In Chorus:** `Arc<Mutex<State>>` is shared between the engine thread and the `Chorus` handle. `Arc<AtomicU32>` is shared between an `OutputSink` and its audio callback.
+</details>
+
+### `Mutex<T>` ✅
+**A lock: one thread at a time.** `lock()` waits for your turn, and the lock is released when the guard goes out of scope.
+
+<details><summary>▶ More</summary>
+
+It's like the bathroom key at a café. Grab the key, use the room, hand it back.
+
+**In Chorus:** the `State` "whiteboard" sits behind a `Mutex`. The engine writes it, and `get_state()` reads (clones) it.
+
+**Never** lock a mutex inside an audio callback. If someone else holds the key, the callback waits, and the audio glitches.
+</details>
+
+### Atomics (`AtomicBool`, `AtomicU32`) ✅
+**A single number that threads can read and write safely without a lock.** It works like a mailbox flag: flip it up, check it, no waiting.
+
+<details><summary>▶ More</summary>
+
+**In Chorus (`output.rs`):**
+- `volume: Arc<AtomicU32>`. There's no `AtomicF32`, so the `f32` is stored as its raw bits with `to_bits()` and read back with `f32::from_bits()`. It's sneaky, it's legal, and everybody does it.
+- `muted: Arc<AtomicBool>`. The UI writes it, and the callback reads it.
+- `dead: Arc<AtomicBool>`. **The reverse direction:** the *error callback* writes `true` on `DeviceNotAvailable`, and the engine thread reads it with `is_dead()` and cleans up. The rule: never do the cleanup inside the callback. Raise a flag and let someone calmer handle it.
+
+`Ordering::Relaxed` means "I just need this one value to be consistent. Don't make any promises about other memory." That's fine for independent flags.
+</details>
+
+### Channels (`mpsc`) ✅
+**A one-way pipe between threads.** It's "multi-producer, single-consumer": many senders (`Sender` can be cloned), one receiver.
+
+<details><summary>▶ More</summary>
+
+It's like a mail slot. Anyone with a `Sender` can drop letters in, and only the one `Receiver` takes them out, in order.
+
+**In Chorus (`app.rs`):**
+- `Sender<Command>` lives inside `Chorus`, and the engine thread holds the `Receiver<Command>`.
+- `Sender<Event>` lives inside the engine thread, and the announcer holds the `Receiver<Event>`.
+- `rx.recv_timeout(1s)` means "wait for a command, but wake up every second anyway." That timeout tick is where disconnect sweeps and default-device checks happen.
+- `for ev in events` loops until every sender is dropped.
+</details>
+
+### Ring buffer (SPSC) ✅
+**A fixed-size circular queue with exactly one writer and one reader, and no locks.** Picture a tube with two handles: one end pushes, the other end pops.
+
+<details><summary>▶ More</summary>
+
+```
+        write ──►
+   ┌───┬───┬───┬───┬───┬───┐
+   │ 5 │ 6 │ 7 │   │   │   │   wraps around when it hits the end
+   └───┴───┴───┴───┴───┴───┘
+     ▲ read
+```
+
+It's lock-free because the writer only moves the write position and the reader only moves the read position. Each side reads the other's position atomically. That makes it safe to use **inside audio callbacks**, unlike a mutex.
+
+**In Chorus:** each sink has one `HeapRb<f32>`, split into a `HeapProd` and a `HeapCons`. The **source** callback holds *all* the producers (gathered into one `Vec`) and pushes every chunk into each one. Each **sink** callback holds its own consumer. That's how one input fans out to N outputs.
+</details>
+
+---
+
+## 4. Rust: errors
+
+### `Result<T, E>` ✅
+**Either `Ok(value)` or `Err(error)`.** Rust makes failures part of the return type, so you can't forget them.
+
+### The `?` operator ✅
+**"If this is an error, return it from my function right now. Otherwise, unwrap the value and keep going."**
+
+<details><summary>▶ More</summary>
+
+```rust
+let device = host.default_output_device().ok_or("No default output device")?;
+let config = device.default_output_config()?.config();
+```
+
+Each `?` is an early-exit door. It also **converts** the error into your function's error type, using `From::from(e)`.
+</details>
+
+### `Box<dyn Error>` ✅
+**"Some kind of error. I don't care which kind."** It lets one function return several different error types.
+
+<details><summary>▶ More</summary>
+
+**In Chorus:** `build()` in `app.rs` can fail with a `&str` (from `ok_or`), a cpal config error, a device-listing error, or a stream error. `Box<dyn Error>` accepts all of them, and `?` boxes each one automatically.
+</details>
+
+### `panic`, `.unwrap()`, `.expect()` ✅
+**"Crash right now."** Fine for "this can't happen" bugs. Terrible for "the user unplugged their headphones."
+
+<details><summary>▶ More</summary>
+
+The workspace `Cargo.toml` sets `panic = "abort"` for release builds, so a panic **kills the whole app**. In debug builds, a panic only kills the thread it happens in, which, for the audio thread, means silence with no explanation. Both are bad, which is why the stream-building `.expect()` calls were replaced with `?`.
+</details>
+
+---
+
+## 5. Rust: traits and type tricks
+
+### Traits ✅
+**A set of methods a type promises to have.** Rust's version of an interface.
+
+<details><summary>▶ More</summary>
+
+**Gotcha:** a trait's methods only work if the trait is **imported**. That's why Chorus has `use cpal::traits::{DeviceTrait, HostTrait};` and `use tauri::Emitter;`. Without `Emitter`, `handle.emit(...)` doesn't exist. Not "fails," *doesn't exist*. The compiler will act like it's never heard of it.
+</details>
+
+### Derive macros (`Clone`, `Debug`, `Serialize`) ✅
+**`#[derive(...)]` asks the compiler to write the boring trait code for you.**
+
+<details><summary>▶ More</summary>
+
+**In Chorus:** `State`, `SinkState`, and `DeviceInfo` derive `Serialize`, so Tauri can turn them into JSON for the webview. `Chorus` derives `Clone`, because all its fields (`Sender`, `Arc`) are cheap to clone.
+</details>
+
+### Deref coercion ✅
+**A wrapper type that automatically "becomes" the thing it wraps when you call methods on it.**
+
+<details><summary>▶ More</summary>
+
+`tauri::State<'_, Chorus>` isn't a `Chorus`. It's a wrapper. But it implements `Deref<Target = Chorus>`, so `chorus.set_sink_volume(...)` reaches through it automatically. The same mechanism lets `&String` act as `&str`.
+</details>
+
+### Builder pattern ✅
+**Configure something step by step with chained method calls, then build it at the end.**
+
+<details><summary>▶ More</summary>
+
+```rust
+tauri::Builder::default()
+    .manage(chorus)
+    .setup(...)
+    .invoke_handler(...)
+    .run(...)
+```
+
+Each call returns the builder, so you can keep chaining. Nothing actually starts until `.run()`.
+</details>
+
+### serde ✅ (🔜 for incoming JSON)
+**The library that converts Rust types to and from formats like JSON.** `Serialize` goes Rust → JSON, and `Deserialize` goes JSON → Rust.
+
+<details><summary>▶ More</summary>
+
+Today Chorus only serializes (`State` → JSON for the UI). NET-1 adds the reverse: incoming phone messages like `{"cmd":"set_sink_volume","index":1,"volume":0.7}` turn into a Rust enum with `#[derive(Deserialize)]` and `#[serde(tag = "cmd")]` (an "internally tagged" enum). See https://serde.rs/enum-representations.html.
+</details>
+
+---
+
+## 6. The engine design: the actor pattern
+
+### Actor ✅
+**One thread owns all the tricky stuff, and everyone else sends it messages.** Picture a DJ in a booth: the audience passes request cards through a slot, and only the DJ touches the decks.
+
+<details><summary>▶ More</summary>
+
+```
+ UI / Tauri commands                engine thread (the DJ)
+ ───────────────────                ──────────────────────
+ chorus.set_sink_volume() ─Command─► recv_timeout loop
+                                       ├─ owns Router (all cpal streams)
+                                       ├─ writes State (the whiteboard)
+                                       └─ sends Event ─► announcer ─► UI
+ chorus.get_state() ◄──── reads a copy of the whiteboard
+```
+
+**Why bother?**
+- cpal `Stream`s historically weren't `Send` on every platform. Keeping them all on one thread sidesteps that question entirely.
+- One owner means no fights over who changes the router, and no locks around audio objects.
+- The `Chorus` handle is just `{ tx: Sender<Command>, state: Arc<Mutex<State>> }`. It's cheap to clone and safe to hand to anyone.
+
+**The timeout tick** (once per second) is the DJ glancing at the room:
+1. **Sweep:** remove sinks whose `dead` flag is set.
+2. **Rebuild check:** if the default output device changed (or there's no router yet), rebuild.
+</details>
+
+### Implicit retry ✅
+**If a build fails, don't update `source_name`. The next tick will see a mismatch and try again.** No retry counter, no extra code. It retries because nothing changed.
+
+---
+
+## 7. Tauri: the bridge between Rust and JS
+
+### Two programs, one app ✅
+**The window is a web page (the webview). The engine is a native Rust program.** They're separate worlds that talk by sending JSON over an IPC bridge.
+
+<details><summary>▶ More</summary>
+
+There are only two directions:
+
+```
+              JS (webview)                         Rust (native)
+ JS → Rust    invoke("set_sink_volume", {...}) ──► #[tauri::command] fn set_sink_volume
+              .then(result)                   ◄─── return value
+ Rust → JS    listen("state-changed", cb)     ◄─── handle.emit("state-changed", state)
+```
+
+> **`invoke`** = JS asks Rust and gets an answer (a phone call).
+> **`emit` / `listen`** = Rust announces, and JS hears it whenever it happens (a radio broadcast).
+</details>
+
+### JS → Rust: commands ✅
+
+<details><summary>▶ The pieces</summary>
+
+| Piece | Side | What it does |
+|---|---|---|
+| `invoke(name, args)` | JS | Calls a Rust command by name and returns a Promise of its return value |
+| `#[tauri::command]` | Rust | Macro that generates glue: decode JSON args, call the fn, encode the return value |
+| `generate_handler![...]` | Rust | Builds the name → function table. **Also the allow-list:** if it isn't listed, JS can't call it |
+| `.invoke_handler(...)` | Rust | Installs that table into the app |
+| `.manage(value)` | Rust | Stores a value in Tauri's "keyed by type" registry |
+| `tauri::State<'_, T>` | Rust | A command parameter meaning "inject the managed `T` here" (dependency injection) |
+
+**Gotchas:**
+- JS arg names are camelCase and Rust params are snake_case. Tauri converts.
+- Command names are strings. A typo is a runtime error, not a compile error. 😬
+</details>
+
+### Rust → JS: events ✅
+
+<details><summary>▶ The pieces</summary>
+
+| Piece | Side | What it does |
+|---|---|---|
+| `AppHandle` | Rust | Owned handle to the running app. It's what you emit *through* |
+| `use tauri::Emitter;` | Rust | The trait that adds `.emit()` |
+| `handle.emit(event, payload)` | Rust | Broadcasts an event with a serializable payload |
+| `listen(event, cb)` | JS | Runs `cb` every time the event fires. The data is in `e.payload` |
+</details>
+
+### `.setup` and `AppHandle` ✅
+**`.setup` runs once, the moment the app exists. It's where Chorus starts the announcer thread.**
+
+<details><summary>▶ More</summary>
+
+- Setup is the **first moment the app exists**. Before it, the builder is only a blueprint.
+- Setup gives you `app: &mut App`, a **borrow** that lasts only until setup returns.
+- `app.handle()` returns `&AppHandle`, which is *still* a borrow.
+- `.clone()` gives an **owned** `AppHandle`. It's cheap (internally an `Arc`), `'static`, and `Send`, so it can be moved into the immortal announcer thread.
+
+```
+ setup: app (borrowed) → app.handle() (borrowed) → .clone() (owned) ──move──► announcer thread
+```
+</details>
+
+### The full Chorus loop ✅
+
+```
+ 1. page loads ── invoke("get_state") ──► State ──► renderState()           (initial picture)
+ 2. slider drag ── invoke("set_sink_volume") ──► Chorus ──Command──► engine thread
+ 3. engine changes something ──Event──► announcer thread
+ 4. announcer ── emit("state-changed", State) ──► listen(...) ──► renderState()   (live update)
+```
+
+---
+
+## 8. Networking basics
+
+### IP addresses and ports 🔜
+**An IP address names a machine. A port names a door on that machine.** `192.168.1.20:7878` means "that computer, door 7878."
+
+<details><summary>▶ More</summary>
+
+| Address | Meaning |
+|---|---|
+| `127.0.0.1` (localhost) | "This machine only." Your phone can't reach it |
+| `0.0.0.0` | "Every network interface I have." Use this so the phone can connect |
+| `192.168.x.x`, `10.x.x.x` | Private home/office network addresses (see NAT) |
+</details>
+
+### NAT and private networks 🔜
+**Your router hands out private addresses inside your home and shares one public address with the outside world.**
+
+<details><summary>▶ More</summary>
+
+That's why your laptop is `192.168.something`, and why the **phone must be on the same Wi-Fi** for NET-1. From the outside internet, `192.168.1.20` means nothing.
+</details>
+
+### Sockets and the system-call dance 🔜
+**A socket is the OS's handle for one end of a network connection.** Servers and clients make different sequences of calls.
+
+<details><summary>▶ More</summary>
+
+```
+        SERVER                              CLIENT
+  socket()   "give me a phone"        socket()
+  bind()     "my number is :7878"
+  listen()   "ringer on"
+  accept() ◄────── ring ring ──────── connect()
+  send()/recv() ◄═══ conversation ═══► send()/recv()
+  close()                             close()
+```
+
+Things to remember (from Beej, ch. 5–6):
+- `accept()` returns a **new** socket for each client. The listening socket stays at the front desk.
+- `send()` may send only part of your data. You have to loop.
+- `recv()` returning `0` means **the other side hung up**.
+- C servers used `fork()` per client because `accept`/`recv` **block**. Rust servers use an async task per client (§9).
+
+In Rust, `socket` + `bind` + `listen` collapse into `TcpListener::bind("0.0.0.0:7878")`, and axum runs the `accept` loop for you.
+</details>
+
+### TCP vs UDP 🔜
+
+| | TCP (stream) | UDP (datagram) |
+|---|---|---|
+| Connection | Yes | No |
+| Delivery | Everything arrives, in order | Maybe, in any order, possibly never |
+| Analogy | A phone call | Throwing postcards over a wall |
+| Chorus uses | **NET-1** (HTTP and WebSocket run on TCP) | Maybe for streaming audio later (NET-4, WebRTC) |
+
+### HTTP 🔜
+**Request → response, then done.** The browser asks for `/index.html` and gets it back. The server can never speak first.
+
+<details><summary>▶ More</summary>
+
+That's why HTTP alone can't push live updates to the phone. It has the same limitation as `invoke`, which is why desktop Chorus needed events. Reference: MDN, "An overview of HTTP."
+</details>
+
+### WebSocket 🔜
+**A connection that starts as HTTP, says "let's upgrade," and then stays open so either side can send whenever it wants.**
+
+<details><summary>▶ More</summary>
+
+```
+ phone → PC message  =  the phone's version of invoke
+ PC → phone message  =  the phone's version of emit
+```
+
+Messages are JSON text:
+```
+ phone → PC:  {"cmd":"set_sink_volume","index":1,"volume":0.7}
+ PC → phone:  {"event":"state-changed","payload":{ ...State... }}
+```
+</details>
+
+---
+
+## 9. Async Rust
+
+### Why async? 🔜
+**Servers mostly wait.** Async lets one thread juggle many waiting connections: one waiter serving many tables, instead of one waiter standing beside each table.
+
+### Future 🔜
+**A value that stands for work that hasn't happened yet.** It's like the numbered token at a food counter: it isn't the food, it's the promise of food.
+
+<details><summary>▶ More</summary>
+
+The `Future` trait basically has one method, `poll`, which means "are you done yet?" It answers either `Pending` ("not yet, wake me later") or `Ready(value)` ("here's your burger").
+</details>
+
+### `async` blocks and `async fn` 🔜
+**`async` doesn't run your code. It packages the code into a pausable struct (a Future).**
+
+<details><summary>▶ More</summary>
+
+- An **`async` block** compiles into an anonymous struct (a little state machine) that implements `Future`. Each `.await` becomes a bookmark where it can pause.
+- An **`async fn`** is sugar for a normal function that returns that struct:
+
+```rust
+async fn get_number() -> i32 { 42 }
+// is the same as
+fn get_number() -> impl Future<Output = i32> { async { 42 } }
+```
+
+The `-> i32` isn't what you get back right away. It's what the token *eventually* turns into.
+
+**Trace:**
+
+| Step | What happens | Printed? |
+|---|---|---|
+| `let t = get_number();` | Builds the struct. **Runs none of the body** | nothing |
+| `t.await` | The runtime polls it, the body runs, and it returns `Ready(42)` | yes |
+
+⚠️ An async fn called **without** `.await` does *nothing*. Rust warns you: "futures do nothing unless you `.await` or poll them."
+</details>
+
+### `.await` 🔜
+**"Pause me here until this is ready, and let someone else run in the meantime."**
+
+### Runtime (tokio) 🔜
+**The thing that actually polls futures and decides which paused task to wake up next.** Rust doesn't ship one built in. tokio is the standard choice, and **Tauri already runs tokio internally**.
+
+<details><summary>▶ More</summary>
+
+```
+ poll phone A's task → Pending (no bytes yet) → set aside
+ poll phone B's task → Pending                → set aside
+ poll phone C's task → Ready → handle the slider move
+ bytes arrive for A  → poll A again → it resumes from its bookmark
+```
+
+- `tauri::async_runtime::spawn(async move { ... })` starts a task on Tauri's tokio runtime.
+- `async move` follows the **same rule as threads**: the task might outlive the function that started it, so it must own what it uses.
+</details>
+
+### `tokio::sync::broadcast` 🔜
+**A radio station channel: one sender, many receivers, and every receiver hears every message.**
+
+<details><summary>▶ More</summary>
+
+`mpsc` is many → one. `broadcast` is one → many. NET-1 uses it so the announcer can push each new `State` to **every** connected phone. Each phone connection calls `.subscribe()` to get its own receiver.
+</details>
+
+---
+
+## 10. The web server stack (NET-1)
+
+### axum 🔜
+**A web framework on top of tokio that maps URLs to handler functions.**
+
+<details><summary>▶ More</summary>
+
+```
+ Beej, in C                   Rust / axum
+ ──────────                   ───────────
+ socket + bind + listen  ──►  TcpListener::bind("0.0.0.0:7878")
+ accept() loop           ──►  axum::serve(listener, app)
+ parse HTTP              ──►  Router: "/" → files, "/ws" → WebSocket
+ send()                  ──►  return a value from the handler
+ fork() per client       ──►  an async task per client
+```
+</details>
+
+### Static file serving 🔜
+**Handing the existing `desktop/src` files (HTML, CSS, JS) to the phone's browser.** `tower-http`'s `ServeDir` does it in one line.
+
+<details><summary>▶ More</summary>
+
+**Release gotcha:** bundled Tauri apps embed the frontend files *inside the binary*, so the folder won't exist on disk. We'll need to embed or serve them differently for release builds.
+</details>
+
+### The NET-1 shape 🔜
+
+```
+            ┌──────── desktop window: invoke / emit (unchanged)
+ Chorus ────┤
+ handle     └──────── axum server :7878
+                         ├─ GET /        → frontend files
+                         └─ /ws (one task per phone)
+                              ├─ JSON in  → chorus.set_…() → Command → engine thread
+                              └─ JSON out ← broadcast ← announcer ← Event
+```
+
+**The frontend transport layer:** `send(cmd, args)` and `onState(fn)` use `invoke`/`listen` when `window.__TAURI__` exists (desktop), and the WebSocket otherwise (phone). `renderState` doesn't change at all.
+
+**Security note:** NET-1 has no authentication, so anyone on your Wi-Fi could control Chorus. A PIN or token comes later.
+
+---
+
+## Further reading
+
+| Topic | Link |
+|---|---|
+| Sockets, the fun way | Beej's Guide to Network Programming: https://beej.us/guide/bgnet/ |
+| Build a web server by hand in Rust | The Rust Book, final chapter: https://doc.rust-lang.org/book/ |
+| Async in the Rust Book | https://doc.rust-lang.org/book/ch17-00-async-await.html |
+| HTTP | MDN: https://developer.mozilla.org/en-US/docs/Web/HTTP/Overview |
+| WebSocket | MDN: https://developer.mozilla.org/en-US/docs/Web/API/WebSockets_API |
+| serde enums | https://serde.rs/enum-representations.html |
+| tokio | Tutorial: https://tokio.rs/tokio/tutorial |
+| axum | Docs: https://docs.rs/axum/latest/axum/ · Examples (`static-file-server`, `websockets`, `chat`): https://github.com/tokio-rs/axum/tree/main/examples |
+| Tauri IPC | https://v2.tauri.app/develop/calling-rust/ |
