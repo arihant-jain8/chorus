@@ -1,5 +1,6 @@
 use chorus::app::{Chorus, State};
 use tauri::Emitter;
+mod server;
 
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 #[tauri::command]
@@ -48,6 +49,8 @@ pub fn run() {
                     let _ = handle.emit("state-changed", chorus_events.get_state());
                 }
             });
+
+            tauri::async_runtime::spawn(server::run_server());
 
             Ok(())
         })

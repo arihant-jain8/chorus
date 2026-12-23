@@ -4,7 +4,7 @@
 
 **How to use this file:** each concept has a one-line summary and an analogy, plus a pointer to **where it shows up in Chorus**. The deeper explanation sits inside a collapsible ▶ block, so you can skim the headlines and open only what you need.
 
-**Status tags:** ✅ *used in Chorus today* · 🔜 *coming with NET-1*
+**Status tags:** ✅ *used in Chorus today* · 🔜 *coming soon (rest of NET-1 and later)*
 
 **Maintenance rule:** when a feature introduces a new concept, add it here in the same commit.
 
@@ -507,7 +507,7 @@ There are only two directions:
 
 ## 8. Networking basics
 
-### IP addresses and ports 🔜
+### IP addresses and ports ✅
 **An IP address names a machine. A port names a door on that machine.** `192.168.1.20:7878` means "that computer, door 7878."
 
 <details><summary>▶ More</summary>
@@ -519,7 +519,7 @@ There are only two directions:
 | `192.168.x.x`, `10.x.x.x` | Private home/office network addresses (see NAT) |
 </details>
 
-### NAT and private networks 🔜
+### NAT and private networks ✅
 **Your router hands out private addresses inside your home and shares one public address with the outside world.**
 
 <details><summary>▶ More</summary>
@@ -527,7 +527,7 @@ There are only two directions:
 That's why your laptop is `192.168.something`, and why the **phone must be on the same Wi-Fi** for NET-1. From the outside internet, `192.168.1.20` means nothing.
 </details>
 
-### Sockets and the system-call dance 🔜
+### Sockets and the system-call dance ✅
 **A socket is the OS's handle for one end of a network connection.** Servers and clients make different sequences of calls.
 
 <details><summary>▶ More</summary>
@@ -551,7 +551,7 @@ Things to remember (from Beej, ch. 5–6):
 In Rust, `socket` + `bind` + `listen` collapse into `TcpListener::bind("0.0.0.0:7878")`, and axum runs the `accept` loop for you.
 </details>
 
-### TCP vs UDP 🔜
+### TCP vs UDP ✅
 
 | | TCP (stream) | UDP (datagram) |
 |---|---|---|
@@ -560,12 +560,14 @@ In Rust, `socket` + `bind` + `listen` collapse into `TcpListener::bind("0.0.0.0:
 | Analogy | A phone call | Throwing postcards over a wall |
 | Chorus uses | **NET-1** (HTTP and WebSocket run on TCP) | Maybe for streaming audio later (NET-4, WebRTC) |
 
-### HTTP 🔜
+### HTTP ✅
 **Request → response, then done.** The browser asks for `/index.html` and gets it back. The server can never speak first.
 
 <details><summary>▶ More</summary>
 
 That's why HTTP alone can't push live updates to the phone. It has the same limitation as `invoke`, which is why desktop Chorus needed events. Reference: MDN, "An overview of HTTP."
+
+**HTTP vs HTTPS gotcha (hit during NET-1 step 1):** HTTPS is HTTP inside an encrypted (TLS) tunnel, and it needs a certificate. Chorus's server speaks **plain HTTP**. Modern Chrome tries HTTPS first ("Always use secure connections"), and against a plain-HTTP server that fails with *"This site can't provide a secure connection."* Fix: type `http://` explicitly and tap "Continue to site," or turn that setting off. Browsers also ask for **local network / nearby devices** permission before a page may talk to a `192.168.x.x` address. Allow it.
 </details>
 
 ### WebSocket 🔜
@@ -589,10 +591,10 @@ Messages are JSON text:
 
 ## 9. Async Rust
 
-### Why async? 🔜
+### Why async? ✅
 **Servers mostly wait.** Async lets one thread juggle many waiting connections: one waiter serving many tables, instead of one waiter standing beside each table.
 
-### Future 🔜
+### Future ✅
 **A value that stands for work that hasn't happened yet.** It's like the numbered token at a food counter: it isn't the food, it's the promise of food.
 
 <details><summary>▶ More</summary>
@@ -600,7 +602,7 @@ Messages are JSON text:
 The `Future` trait basically has one method, `poll`, which means "are you done yet?" It answers either `Pending` ("not yet, wake me later") or `Ready(value)` ("here's your burger").
 </details>
 
-### `async` blocks and `async fn` 🔜
+### `async` blocks and `async fn` ✅
 **`async` doesn't run your code. It packages the code into a pausable struct (a Future).**
 
 <details><summary>▶ More</summary>
@@ -626,10 +628,10 @@ The `-> i32` isn't what you get back right away. It's what the token *eventually
 ⚠️ An async fn called **without** `.await` does *nothing*. Rust warns you: "futures do nothing unless you `.await` or poll them."
 </details>
 
-### `.await` 🔜
+### `.await` ✅
 **"Pause me here until this is ready, and let someone else run in the meantime."**
 
-### Runtime (tokio) 🔜
+### Runtime (tokio) ✅
 **The thing that actually polls futures and decides which paused task to wake up next.** Rust doesn't ship one built in. tokio is the standard choice, and **Tauri already runs tokio internally**.
 
 <details><summary>▶ More</summary>
@@ -657,7 +659,7 @@ The `-> i32` isn't what you get back right away. It's what the token *eventually
 
 ## 10. The web server stack (NET-1)
 
-### axum 🔜
+### axum ✅
 **A web framework on top of tokio that maps URLs to handler functions.**
 
 <details><summary>▶ More</summary>
@@ -673,10 +675,14 @@ The `-> i32` isn't what you get back right away. It's what the token *eventually
 ```
 </details>
 
-### Static file serving 🔜
+### Static file serving ✅
 **Handing the existing `desktop/src` files (HTML, CSS, JS) to the phone's browser.** `tower-http`'s `ServeDir` does it in one line.
 
 <details><summary>▶ More</summary>
+
+**In Chorus (`desktop/src-tauri/src/server.rs`):** `Router::new().fallback_service(ServeDir::new(dir))`. There are no specific routes yet, so every request falls through to the **fallback**: a catch-all that looks the path up as a file in `desktop/src` (`/` → `index.html`). The folder path is built at compile time with `concat!(env!("CARGO_MANIFEST_DIR"), "/../src")`, so it works no matter which folder you launch from.
+
+It's started from `.setup` with `tauri::async_runtime::spawn(server::run_server())`: calling the async fn builds the Future, `spawn` hands it to Tauri's tokio runtime, and setup carries on without waiting. If `bind` fails (port taken), the server prints an error and returns; the desktop app keeps working.
 
 **Release gotcha:** bundled Tauri apps embed the frontend files *inside the binary*, so the folder won't exist on disk. We'll need to embed or serve them differently for release builds.
 </details>

@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 The project is pre-release and not yet versioned, so everything to date lives
 under **Unreleased**; it will be split into a tagged `0.1.0` at the first release.
 
-## [Unreleased](https://github.com/arihant-jain8/chorus) — 2026-12-19
+## [Unreleased](https://github.com/arihant-jain8/chorus) — 2026-12-24
 
 ### Added
 - **Multi-output audio engine.** WASAPI loopback capture (`CaptureSource`) of the
@@ -37,6 +37,12 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
   ownership, threads, errors, actor pattern, Tauri IPC, networking, async, axum),
   explained from scratch with collapsible details and pointers into the code.
 - **This changelog.**
+
+- **NET-1 step 1: web server for phones.** An axum server (`desktop/src-tauri/src/server.rs`)
+  starts from Tauri's `.setup` on `0.0.0.0:7878` and serves the frontend folder with
+  `ServeDir`, so a phone on the same Wi-Fi can open `http://<pc-ip>:7878` and load the
+  page. A failed bind logs an error instead of crashing. Controls don't work in the
+  browser yet (no `window.__TAURI__`); that's NET-1 steps 2–4.
 
 ### Changed
 - Renamed `Router::set_volume` → `Router::set_sink_volume` (and updated callers).
