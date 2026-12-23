@@ -43,6 +43,12 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
   `ServeDir`, so a phone on the same Wi-Fi can open `http://<pc-ip>:7878` and load the
   page. A failed bind logs an error instead of crashing. Controls don't work in the
   browser yet (no `window.__TAURI__`); that's NET-1 steps 2–4.
+- **NET-1 step 2: WebSocket commands.** A `/ws` route upgrades to a WebSocket; each
+  connection gets its own task that parses JSON messages (e.g.
+  `{"cmd":"set_sink_volume","index":0,"volume":0.3}`) into an internally tagged
+  `ClientCmd` enum and calls the same `Chorus` methods as the Tauri commands. The
+  server gets its own `Chorus` clone via axum's `.with_state`. Bad messages are logged
+  and ignored. The desktop sliders don't follow phone changes yet (step 3).
 
 ### Changed
 - Renamed `Router::set_volume` → `Router::set_sink_volume` (and updated callers).

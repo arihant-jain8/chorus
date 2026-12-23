@@ -387,12 +387,16 @@ tauri::Builder::default()
 Each call returns the builder, so you can keep chaining. Nothing actually starts until `.run()`.
 </details>
 
-### serde ✅ (🔜 for incoming JSON)
+### serde ✅
 **The library that converts Rust types to and from formats like JSON.** `Serialize` goes Rust → JSON, and `Deserialize` goes JSON → Rust.
 
 <details><summary>▶ More</summary>
 
-Today Chorus only serializes (`State` → JSON for the UI). NET-1 adds the reverse: incoming phone messages like `{"cmd":"set_sink_volume","index":1,"volume":0.7}` turn into a Rust enum with `#[derive(Deserialize)]` and `#[serde(tag = "cmd")]` (an "internally tagged" enum). See https://serde.rs/enum-representations.html.
+Chorus uses both directions:
+- **Serialize:** `State` → JSON for the UI (Tauri `emit` / `get_state`).
+- **Deserialize (NET-1 step 2):** phone messages like `{"cmd":"set_sink_volume","index":0,"volume":0.3}` become `ClientCmd::SetSinkVolume { index: 0, volume: 0.3 }` in `server.rs`. The enum has `#[derive(Deserialize)]` and `#[serde(tag = "cmd", rename_all = "snake_case")]`: an **internally tagged** enum, where the `"cmd"` field picks the variant and `rename_all` maps `SetSinkVolume` ↔ `"set_sink_volume"`. Variants must use named `{ }` fields. See https://serde.rs/enum-representations.html.
+
+`serde_json::from_str::<ClientCmd>(&text)` does the parsing. The `::<ClientCmd>` is the **turbofish** 🐟: it tells the generic function which type to produce. Bad input (unknown `cmd`, missing field) returns `Err`, which Chorus logs and ignores instead of dropping the connection.
 </details>
 
 ---
@@ -570,10 +574,30 @@ That's why HTTP alone can't push live updates to the phone. It has the same limi
 **HTTP vs HTTPS gotcha (hit during NET-1 step 1):** HTTPS is HTTP inside an encrypted (TLS) tunnel, and it needs a certificate. Chorus's server speaks **plain HTTP**. Modern Chrome tries HTTPS first ("Always use secure connections"), and against a plain-HTTP server that fails with *"This site can't provide a secure connection."* Fix: type `http://` explicitly and tap "Continue to site," or turn that setting off. Browsers also ask for **local network / nearby devices** permission before a page may talk to a `192.168.x.x` address. Allow it.
 </details>
 
-### WebSocket 🔜
+### WebSocket ✅
 **A connection that starts as HTTP, says "let's upgrade," and then stays open so either side can send whenever it wants.**
 
 <details><summary>▶ More</summary>
+
+**The upgrade handshake:**
+```
+ browser:  GET /ws HTTP/1.1
+           Upgrade: websocket            ← "can we switch to a two-way pipe?"
+ server:   HTTP/1.1 101 Switching Protocols
+           ═══ same TCP connection, now a message pipe in both directions ═══
+```
+The URL scheme is `ws://` (or `wss://` for the encrypted version), not `http://`.
+
+**In Chorus (`server.rs`, NET-1 step 2):**
+- `.route("/ws", get(ws_handler))` sends upgrade requests to `ws_handler`.
+- `ws_handler` calls `ws.on_upgrade(move |socket| handle_socket(socket, chorus))`. That returns the `101` response right away and saves the closure for when the pipe opens. It needs `move` because the handler has already returned by then.
+- `handle_socket` loops on `while let Some(Ok(msg)) = socket.recv().await`. `None` means the browser left (Beej: `recv()` returned 0), so the loop ends. Text messages are parsed into `ClientCmd` and passed to the same `Chorus` methods the Tauri commands use.
+
+Test by hand from a browser console:
+```js
+ws = new WebSocket("ws://localhost:7878/ws");
+ws.send(JSON.stringify({ cmd: "set_sink_volume", index: 0, volume: 0.1 }))
+```
 
 ```
  phone → PC message  =  the phone's version of invoke
@@ -673,6 +697,20 @@ The `-> i32` isn't what you get back right away. It's what the token *eventually
  send()                  ──►  return a value from the handler
  fork() per client       ──►  an async task per client
 ```
+
+**Extractors:** a handler's *parameters* say what it needs, and axum fills them in. It's the same dependency-injection idea as `tauri::State`:
+
+| Tauri | axum |
+|---|---|
+| `.manage(chorus)` | `.with_state(chorus)` on the Router |
+| `chorus: tauri::State<'_, Chorus>` | `State(chorus): State<Chorus>` (the pattern unpacks the wrapper) |
+
+Other extractors used in Chorus: `WebSocketUpgrade` ("this request wants a WebSocket").
+
+**Gotchas:**
+- WebSocket support needs the `ws` cargo feature on axum.
+- Two types named `Response`: use `axum::response::Response` (body type filled in), not `axum::http::Response<B>` (generic, so you get "missing generics"). Autocomplete likes to pick the wrong one.
+- `chorus::app::State` and `axum::extract::State` clash, so `server.rs` imports only `Chorus` from the engine.
 </details>
 
 ### Static file serving ✅
