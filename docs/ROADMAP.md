@@ -198,8 +198,8 @@ per-app capture plus the PAR-3 mixer.
 
 - **NET-1 ✅ (2026-12-26):** phone as a remote: serve the web UI plus a WebSocket
   command/event channel over the LAN (reuses the existing bridge).
-  Follow-ups: a pairing code or token (no auth today), print a visitable URL
-  (`localhost` / the LAN IP, maybe a QR code) instead of `0.0.0.0`, serve embedded
+  Follow-ups: a pairing code or token (no auth today), a QR code in the desktop
+  window (the visitable URL is printed since 2026-12-26), serve embedded
   frontend files in release builds, and a phone-friendly layout.
 - **NET-2:** `NetworkSink` — a sink backed by a network pipe.
 - **NET-3:** transport: WebSocket carrying PCM or Opus to a browser player.

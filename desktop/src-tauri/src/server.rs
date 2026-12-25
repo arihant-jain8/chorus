@@ -10,6 +10,8 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tower_http::services::ServeDir;
 
+const PORT: u16 = 7878;
+
 #[derive(Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 enum ClientCmd {
@@ -38,7 +40,7 @@ pub async fn run_server(chorus: Chorus, state_tx: broadcast::Sender<EngineState>
         .fallback_service(ServeDir::new(frontend_dir))
         .with_state(AppState { chorus, state_tx });
 
-    let listener = match TcpListener::bind("0.0.0.0:7878").await {
+    let listener = match TcpListener::bind(format!("0.0.0.0:{}", PORT)).await {
         Ok(l) => l,
         Err(e) => {
             eprintln!("Web server failed to start: {e}");
@@ -46,7 +48,12 @@ pub async fn run_server(chorus: Chorus, state_tx: broadcast::Sender<EngineState>
         }
     };
 
-    println!("Web UI on: http://0.0.0.0:7878");
+    println!("Web UI on: http://localhost:{}", PORT);
+
+    match local_ip_address::local_ip() {
+        Ok(ip) => println!("From phone (same Wi-Fi): http://{ip}:{PORT}"),
+        Err(e) => println!("Couldn't detect this PC's IP ({e}). Run ipconfig and use the IPv4 address")
+    }
 
     if let Err(e) = axum::serve(listener, app).await {
         eprintln!("Server failed to start: {e}");

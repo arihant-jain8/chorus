@@ -75,6 +75,10 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
   message per 50 ms per control, with a trailing send so the final position always
   arrives. Sliders ignore engine updates for 500 ms after the last touch, so late
   echoes of older values can't drag them back.
+- **Visitable URLs at startup.** The server log now prints `http://localhost:7878`
+  for this PC and `http://<LAN IP>:7878` for phones (detected with the
+  `local-ip-address` crate; falls back to an `ipconfig` hint). The port is one
+  `PORT` constant instead of two literals.
 
 ### Changed
 - `Event::DevicesChanged` → `Event::StateChanged`. Every successful command (sink
