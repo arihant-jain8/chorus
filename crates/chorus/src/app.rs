@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::router::Router;
 
@@ -45,7 +45,7 @@ pub enum Command {
 
 // Announcements from DJ
 pub enum Event {
-    DevicesChanged,
+    StateChanged,
 }
 
 #[derive(Clone)]
@@ -136,7 +136,7 @@ impl Chorus {
             // (2) build the booth: the thread owns ALL the cpal stuff
             let (mut router, mut source_name) = match build(&state_thread) {
                 Ok((r, source)) => {
-                    let _ = event_tx.send(Event::DevicesChanged);
+                    let _ = event_tx.send(Event::StateChanged);
                     (Some(r), source)
                 },
                 Err(e) => {
@@ -145,16 +145,21 @@ impl Chorus {
                 }
             };
 
+            let mut last_tick = Instant::now();
+
             loop {
                 // (4) DJ loop - handle cards forever
                 match rx.recv_timeout(Duration::from_secs(1)) {
                     Ok(Command::SetSinkVolume { index, volume }) => {
                         if let Some(r) = &router {
                             r.set_sink_volume(index, volume); // change the actual audio of the device
-                            let mut s = state_thread.lock().unwrap(); // update the whiteboard
-                            if let Some(sink) = s.sinks.get_mut(index) {
-                                sink.volume = volume;
-                            }
+                            {
+                                let mut s = state_thread.lock().unwrap(); // update the whiteboard
+                                if let Some(sink) = s.sinks.get_mut(index) {
+                                    sink.volume = volume;
+                                }
+                        }
+                            let _ = event_tx.send(Event::StateChanged);
                         }
                     },
 
@@ -163,6 +168,7 @@ impl Chorus {
                             match r.set_source_volume(volume) {
                                 Ok(()) => {
                                     state_thread.lock().unwrap().source_volume = volume;
+                                    let _ = event_tx.send(Event::StateChanged);
                                 }
                                 Err(e) => eprintln!("source volume error: {}", e),
                             }
@@ -172,7 +178,10 @@ impl Chorus {
                     Ok(Command::SetSourceMute(muted)) => {
                         if let Some(r) = &router {
                             match r.set_source_mute(muted) {
-                                Ok(()) => state_thread.lock().unwrap().source_muted = muted,
+                                Ok(()) => {
+                                    state_thread.lock().unwrap().source_muted = muted;
+                                    let _ = event_tx.send(Event::StateChanged);
+                                },
                                 Err(e) => eprintln!("source mute error: {}", e),
                             };
                         }
@@ -181,50 +190,82 @@ impl Chorus {
                     Ok(Command::SetSinkMute { index, muted }) => {
                         if let Some(r) = &router {
                             r.set_sink_mute(index, muted);
-                            let mut s = state_thread.lock().unwrap();
-                            if let Some(sink) = s.sinks.get_mut(index) {
-                                sink.muted = muted;
-                            }                            
+                            {
+                                let mut s = state_thread.lock().unwrap();
+                                if let Some(sink) = s.sinks.get_mut(index) {
+                                    sink.muted = muted;
+                                }
+                            }
+                            let _ = event_tx.send(Event::StateChanged);     
                         }
                     },
 
                     // 1s passed with no card - did the default change?
-                    Err(RecvTimeoutError::Timeout) => {
-                        // sweep sinks that have disconnected
-                        if let Some(r) = &mut router {
-                            let removed = r.remove_dead_sink();
-                            if !removed.is_empty() {
+                    Err(RecvTimeoutError::Timeout) => {}
+
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+
+                if last_tick.elapsed() >= Duration::from_secs(1) {
+                    // sweep sinks that have disconnected
+                    if let Some(r) = &mut router {
+                        let removed = r.remove_dead_sink();
+                        if !removed.is_empty() {
+                            {
                                 let mut s = state_thread.lock().unwrap();
                                 let mut i = 0;
-                                s.sinks.retain(|_| {
+                                {
+                                    s.sinks.retain(|_| {
                                     let keep = !removed.contains(&i);
-                                    i += 1;
-                                    keep
-                                });
-
-                                let _ = event_tx.send(Event::DevicesChanged);
-                            }
-                        }
-
-                        // Check for default device change
-                        let curr = cpal::default_host().default_output_device().map(|d| d.to_string());
-                        let needs_rebuild = router.is_none() || curr.as_deref() != Some(&source_name);
-
-                        if needs_rebuild {
-                            println!("(re)Building router for: {:?}", curr);
-                            match build(&state_thread) {
-                                Ok((new_router, new_source_name)) => {
-                                    router = Some(new_router);
-                                    source_name = new_source_name;
-                                    // Sending device changed singal to Webview
-                                    let _ = event_tx.send(Event::DevicesChanged);
+                                        i += 1;
+                                        keep
+                                    });
                                 }
-                                Err(e) => eprintln!("build failed, retrying every 1s: {e}"),
+                            }
+                            let _ = event_tx.send(Event::StateChanged);
+                        }
+                    }
+
+                    // Check for default device change
+                    let curr = cpal::default_host().default_output_device().map(|d| d.to_string());
+                    let needs_rebuild = router.is_none() || curr.as_deref() != Some(&source_name);
+
+                    if needs_rebuild {
+                        println!("(re)Building router for: {:?}", curr);
+                        match build(&state_thread) {
+                            Ok((new_router, new_source_name)) => {
+                                router = Some(new_router);
+                                source_name = new_source_name;
+                                // Sending device changed singal to Webview
+                                let _ = event_tx.send(Event::StateChanged);
+                            }
+                            Err(e) => eprintln!("build failed, retrying every 1s: {e}"),
+                        }
+                    }
+
+                    // Poll the OS volume/mute
+                    if router.is_some() {
+                        if let Ok(dev) = AudioDevice::from_default() {
+                            if let (Ok(os_vol), Ok(os_muted)) = (dev.get_vol(), dev.is_mute()) {
+                                let changed = {
+                                    let mut s = state_thread.lock().unwrap();
+                                    let state_pct = (s.source_volume * 100.0).round() as u8;
+                                    if state_pct != os_vol || s.source_muted != os_muted {
+                                        s.source_volume = os_vol as f32 / 100.0;
+                                        s.source_muted = os_muted;
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                };
+                                if changed {
+                                    let _ = event_tx.send(Event::StateChanged);
+                                }
                             }
                         }
                     }
 
-                    Err(RecvTimeoutError::Disconnected) => break,
+                    last_tick = Instant::now();
                 }
             }
         });

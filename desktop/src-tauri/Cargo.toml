@@ -25,4 +25,4 @@ serde_json = "1"
 chorus = { path = "../../crates/chorus" }
 axum = { version = "0.8.9", features = ["ws"] }
 tower-http = { version = "0.7.1", features = ["fs"] }
-tokio = { version = "1.55.0", features = ["net"] }
+tokio = { version = "1.55.0", features = ["macros", "net", "sync"] }

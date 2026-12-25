@@ -4,9 +4,10 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
     }, response::Response, routing::get,
 };
-use chorus::app::Chorus;
+use chorus::app::{Chorus, State as EngineState};
 use serde::Deserialize;
 use tokio::net::TcpListener;
+use tokio::sync::broadcast;
 use tower_http::services::ServeDir;
 
 #[derive(Deserialize)]
@@ -18,18 +19,24 @@ enum ClientCmd {
     SetSourceMute { muted: bool },
 }
 
-async fn ws_handler(ws: WebSocketUpgrade, State(chorus): State<Chorus>) -> Response {
-    println!("Establishing WebSocket");
-    ws.on_upgrade(move |socket| handle_socket(socket, chorus))
+#[derive(Clone)]
+struct AppState {
+    chorus: Chorus,
+    state_tx: broadcast::Sender<EngineState>
 }
 
-pub async fn run_server(chorus: Chorus) {
+async fn ws_handler(ws: WebSocketUpgrade, State(app): State<AppState>) -> Response {
+    println!("Establishing WebSocket");
+    ws.on_upgrade(move |socket| handle_socket(socket, app.chorus, app.state_tx.subscribe()))
+}
+
+pub async fn run_server(chorus: Chorus, state_tx: broadcast::Sender<EngineState>) {
     let frontend_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../src");
 
     let app = Router::new()
         .route("/ws", get(ws_handler))
         .fallback_service(ServeDir::new(frontend_dir))
-        .with_state(chorus);
+        .with_state(AppState { chorus, state_tx });
 
     let listener = match TcpListener::bind("0.0.0.0:7878").await {
         Ok(l) => l,
@@ -46,19 +53,47 @@ pub async fn run_server(chorus: Chorus) {
     };
 }
 
-async fn handle_socket(mut socket: WebSocket, chorus: Chorus) {
-    while let Some(Ok(msg)) = socket.recv().await {
-        if let Message::Text(text) = msg {
-            match serde_json::from_str::<ClientCmd>(&text) {
-                Ok(cmd) => match cmd {
-                    ClientCmd::SetSinkVolume {index, volume} => chorus.set_sink_volume(index, volume),
-                    ClientCmd::SetSinkMute {index, muted} => chorus.set_sink_mute(index, muted),
-                    ClientCmd::SetSourceVolume {volume} => chorus.set_source_volume(volume),
-                    ClientCmd::SetSourceMute {muted} => chorus.set_source_mute(muted),
+async fn handle_socket(mut socket: WebSocket, chorus: Chorus, mut rx: broadcast::Receiver<EngineState>) {
+    if socket.send(state_message(&chorus.get_state())).await.is_err() {
+        return;
+    }
+
+    loop {
+        tokio::select! {
+            // Branch 1: phone says something
+            msg = socket.recv() => {
+                match msg {
+                    Some(Ok(Message::Text(text))) => {
+                        match serde_json::from_str::<ClientCmd>(&text) {
+                            Ok(cmd) => match cmd {
+                                ClientCmd::SetSinkVolume {index, volume} => chorus.set_sink_volume(index, volume),
+                                ClientCmd::SetSinkMute {index, muted} => chorus.set_sink_mute(index, muted),
+                                ClientCmd::SetSourceVolume {volume} => chorus.set_source_volume(volume),
+                                ClientCmd::SetSourceMute {muted} => chorus.set_source_mute(muted),
+                            },
+                            Err(e) => eprintln!("Bad message: {e}"),
+                        }
+                    },
+                    Some(Ok(_)) => {}, // ping / binary ignore
+                    _ => break,
                 }
-                Err(e) => eprintln!("Bad message: {e}"),
+            }
+
+            // Branch 2: radio says something
+            res = rx.recv() => {
+                match res {
+                    Ok(state) => {
+                        if socket.send(state_message(&state)).await.is_err() { break; } // phone is gone
+                    },
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}, // skipped old states - fine
+                    Err(broadcast::error::RecvError::Closed) => break, // station shut down (app quitting)
+                }
             }
         }
     }
     println!("Phone disconnected");
+}
+
+fn state_message(state: &EngineState) -> Message {
+    Message::Text(serde_json::json!({"event": "state-changed", "payload": state}).to_string().into())
 }

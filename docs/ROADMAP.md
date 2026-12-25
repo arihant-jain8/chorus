@@ -55,6 +55,34 @@ Chosen by the user on 2026-12-12. The checklist with status for every item is
   rebuilding the router, which briefly interrupts every mirrored device. To avoid
   that, build only the new `OutputSink` and hand its producer to the running capture
   callback through a lock-free channel (the "sealed closure" problem).
+- **macOS source volume doesn't work.** `volumecontrol` (macOS backend) only reads and
+  writes `kAudioDevicePropertyVolumeScalar` on the *main* element. Many devices
+  (Bluetooth headsets like TOBIII, some built-in speakers) only have per-channel
+  volume, so `get_vol`/`set_vol` fail with `'who?'` (unknown property). macOS itself
+  uses the *virtual main volume* (`kAudioHardwareServiceDeviceProperty_VirtualMainVolume`).
+  Fix: call that property directly through `coreaudio-sys` (already in the tree via
+  cpal), or fall back to per-channel elements. Also affects OS-volume polling on Mac.
+  Also: detect "no software volume" at build time, put a flag in State, and grey out
+  the source slider (some HDMI/USB devices have none at all). **Decided 2026-12-25:**
+  do this as a mini-project (FFI + `unsafe`) right after NET-1 step 3.
+- **macOS capture permission.** Loopback needs "System Audio Recording Only"
+  permission; without it the tap silently delivers zeros. For a bundled app, add
+  `NSAudioCaptureUsageDescription` to the Tauri `Info.plist`. Consider a startup
+  self-check that warns in the UI when the captured signal stays exactly zero.
+- **Tick starvation.** The engine loop runs its once-a-second checks (dead-sink sweep,
+  default-device check) only when `recv_timeout` times out, so a steady stream of
+  commands (a slider drag, a chatty phone) postpones them indefinitely. Fix: track the
+  last tick with `Instant` and run the checks whenever ≥ 1 s has passed, after any
+  message. Planned for NET-1 step 3.
+- **Outside changes: poll now, notifications later.** Chorus reads the OS volume and
+  mute only in `build()`, so volume keys and Control Center changes go unnoticed. v1:
+  re-read them in the tick and send an `Event` only if they differ from State (compare
+  as whole percents, since the OS stores 0–100). Later: subscribe to OS notifications
+  (Core Audio property listeners on macOS; `IAudioEndpointVolumeCallback` and
+  `IMMNotificationClient` on Windows) and forward them into the engine's channel, for
+  instant updates of volume, default device, and the device list. Rule of thumb:
+  changes Chorus makes itself are announced immediately as events; the tick is only a
+  detector for changes made elsewhere.
 - **Volume ramping.** Gain jumps to the new value in one callback, which can click
   ("zipper noise"). Step the gain toward the target over a few samples.
 

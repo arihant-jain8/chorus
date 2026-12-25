@@ -88,6 +88,9 @@ plays that app twice; fix later with exclude mode.
 | ⬜ | Volume ramping | Small | No click on sudden volume changes |
 | ⬜ | Identify sinks by name/ID, not position | Small | No "wrong slider" risk after a sink is removed |
 | ⬜ | Live add/remove of one sink | Large | Add a device without interrupting the others |
+| ⬜ | Engine tick can't be starved by commands | Small | Disconnect sweep and device checks still run while a slider is being dragged (part of NET-1 step 3) |
+| ⬜ | Notice macOS/Windows volume changes (polling) | Small | Volume keys and Control Center changes show up in Chorus within ~1 s (part of NET-1 step 3) |
+| ⬜ | OS change notifications instead of polling | Medium | Instant updates for volume, default device, and device list (Core Audio property listeners / Windows `IAudioEndpointVolumeCallback`, `IMMNotificationClient`) |
 
 ### Settings
 

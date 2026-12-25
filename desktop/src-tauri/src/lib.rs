@@ -38,6 +38,10 @@ pub fn run() {
     let chorus_events = chorus.clone(); // clone for the announcer thread
     let chorus_server = chorus.clone(); // clone for the web server
 
+    let (state_tx, _) = tokio::sync::broadcast::channel::<State>(16); // receiver not needed, because phone tunes later using .subscribe()
+    // needed by both announcer(to send) and server(to let phones subscribe)
+    let state_tx_announcer = state_tx.clone();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(chorus) // hand the handle to Tauri
@@ -47,11 +51,13 @@ pub fn run() {
             // ANNOUNCER thread
             std::thread::spawn(move || {
                 for _ev in events {
-                    let _ = handle.emit("state-changed", chorus_events.get_state());
+                    let state = chorus_events.get_state();
+                    let _ = handle.emit("state-changed", &state);
+                    let _ = state_tx_announcer.send(state); // hands it to the radio station for phones
                 }
             });
 
-            tauri::async_runtime::spawn(server::run_server(chorus_server));
+            tauri::async_runtime::spawn(server::run_server(chorus_server, state_tx));
 
             Ok(())
         })

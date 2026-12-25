@@ -97,6 +97,8 @@ These are common and usually harmless, so Chorus **ignores** `ErrorKind::Xrun` i
 
 - **Windows:** WASAPI loopback. You open an *input* stream on an *output* device.
 - **macOS 14.6+:** cpal 0.18 uses a **Core Audio process tap** plus an aggregate device when you open an input stream on an output device. The tap listens on the device's ID, so Chorus doesn't hear its own output on other devices. (No infinite echo. 🎉)
+
+**macOS permission gotcha (hit 2026-12-25):** system-audio capture needs **Privacy & Security → Screen & System Audio Recording → "System Audio Recording Only."** Without it, macOS gives **no error and no prompt**: the tap runs and hands you all-zero buffers, so Chorus faithfully mirrors silence. In dev builds the permission belongs to the app you launch from (Terminal, VS Code), not to Chorus. Add it there, quit that app with Cmd+Q, and reopen. A bundled Chorus.app will need `NSAudioCaptureUsageDescription` in its `Info.plist` so macOS can prompt for Chorus itself. Quick diagnostic: capture for a few seconds while music plays and print the peak sample. Exactly `0` means blocked.
 </details>
 
 ### Clock drift 🔜 (Track B)
