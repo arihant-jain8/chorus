@@ -34,7 +34,7 @@ The other tracks follow, or get pulled in when a feature above needs them.
 
 | Status | # | Feature | Size | What it gives you | Notes |
 |:---:|---|---|---|---|---|
-| 🚧 | NET-1 | Phone as a remote | Medium | Open `http://<pc-ip>:<port>` on your phone and control Chorus | **Steps 1–2 of 4 done (2026-12-24):** an axum server on `0.0.0.0:7878` serves the page, and a `/ws` WebSocket route turns JSON commands into `Chorus` calls (tested from a browser console). Next: broadcast State to phones, then the frontend `send`/`onState` layer. Needs an HTTP + WebSocket server inside Chorus (async Rust). The page can't use Tauri `invoke` on a phone, so the frontend sends commands through a small layer: `invoke` on desktop, WebSocket on the phone |
+| 🚧 | NET-1 | Phone as a remote | Medium | Open `http://<pc-ip>:<port>` on your phone and control Chorus | **Steps 1–3 of 4 done (2026-12-26):** an axum server on `0.0.0.0:7878` serves the page, a `/ws` WebSocket route turns JSON commands into `Chorus` calls, and every State change is broadcast live to the desktop window and all connected phones (tested from a browser console on macOS and Windows). Next: the frontend `send`/`onState` layer so the page itself works in a phone browser. Needs an HTTP + WebSocket server inside Chorus (async Rust). The page can't use Tauri `invoke` on a phone, so the frontend sends commands through a small layer: `invoke` on desktop, WebSocket on the phone |
 | ⬜ | NET-2 | `NetworkSink` | Large | A sink that sends audio over the network instead of to a sound card | Needs a sink abstraction (a trait or enum) so `Router` can hold both kinds. Since NET comes before Track C, this step introduces it |
 | ⬜ | NET-3 | Phone as a speaker, casual sync | Large | Your phone plays Chorus audio (about 100–300 ms behind) | WebSocket carrying PCM or Opus → browser Web Audio (AudioWorklet) + small jitter buffer + "Tap to listen" button (browsers block autoplay) |
 | ⬜ | NET-4 | Better transport (WebRTC + Opus) | Large | Lower, steadier latency | Signaling is simple on a LAN |
@@ -88,8 +88,8 @@ plays that app twice; fix later with exclude mode.
 | ⬜ | Volume ramping | Small | No click on sudden volume changes |
 | ⬜ | Identify sinks by name/ID, not position | Small | No "wrong slider" risk after a sink is removed |
 | ⬜ | Live add/remove of one sink | Large | Add a device without interrupting the others |
-| ⬜ | Engine tick can't be starved by commands | Small | Disconnect sweep and device checks still run while a slider is being dragged (part of NET-1 step 3) |
-| ⬜ | Notice macOS/Windows volume changes (polling) | Small | Volume keys and Control Center changes show up in Chorus within ~1 s (part of NET-1 step 3) |
+| ✅ | Engine tick can't be starved by commands | Small | Disconnect sweep and device checks still run while a slider is being dragged. Done 2026-12-26 (`Instant` tick) |
+| ✅ | Notice macOS/Windows volume changes (polling) | Small | Volume keys and Control Center changes show up in Chorus within ~1 s. Done 2026-12-26; on macOS it only works for devices with a main volume control until the Core Audio fix lands |
 | ⬜ | OS change notifications instead of polling | Medium | Instant updates for volume, default device, and device list (Core Audio property listeners / Windows `IAudioEndpointVolumeCallback`, `IMMNotificationClient`) |
 
 ### Settings

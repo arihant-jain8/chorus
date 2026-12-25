@@ -262,6 +262,20 @@ It's like the bathroom key at a café. Grab the key, use the room, hand it back.
 **In Chorus:** the `State` "whiteboard" sits behind a `Mutex`. The engine writes it, and `get_state()` reads (clones) it.
 
 **Never** lock a mutex inside an audio callback. If someone else holds the key, the callback waits, and the audio glitches.
+
+**Hold the key as briefly as possible, and never send or wait while holding it.** The guard is released at the closing `}` of the block it lives in, so give it a block of its own:
+
+```rust
+{
+    let mut s = state.lock().unwrap();   // 🔒
+    s.sinks[i].volume = v;
+}                                        // 🔓 released here
+let _ = event_tx.send(Event::StateChanged);  // announce AFTER
+```
+
+If you send while still holding it, whoever reacts to the event (the announcer calls `get_state()`, which locks) has to wait for you. Today that's just a tiny delay; with a bounded channel it can become a **deadlock**: you wait for them to take the message, they wait for you to give back the key. 🔒🔁
+
+A handy trick when you need a value out of the locked section: make the block *produce* it, e.g. `let changed = { let mut s = ...lock(); ...; true };`. The lock is gone by the `;`.
 </details>
 
 ### Atomics (`AtomicBool`, `AtomicU32`) ✅
@@ -287,7 +301,8 @@ It's like a mail slot. Anyone with a `Sender` can drop letters in, and only the 
 **In Chorus (`app.rs`):**
 - `Sender<Command>` lives inside `Chorus`, and the engine thread holds the `Receiver<Command>`.
 - `Sender<Event>` lives inside the engine thread, and the announcer holds the `Receiver<Event>`.
-- `rx.recv_timeout(1s)` means "wait for a command, but wake up every second anyway." That timeout tick is where disconnect sweeps and default-device checks happen.
+- `rx.recv_timeout(1s)` means "wait for a command, but wake up every second anyway."
+- **The `Instant` tick:** the maintenance work (disconnect sweep, default-device check, OS volume poll) used to run only in the `Timeout` arm. Drag a slider and commands arrive every few milliseconds, so `recv_timeout` *never* times out, and maintenance starves. Now a `last_tick = Instant::now()` is checked after **every** loop turn: `if last_tick.elapsed() >= 1s { ...; last_tick = Instant::now(); }`. Commands can't push it back any more. ⏱️
 - `for ev in events` loops until every sender is dropped.
 </details>
 
@@ -523,6 +538,10 @@ There are only two directions:
 | `127.0.0.1` (localhost) | "This machine only." Your phone can't reach it |
 | `0.0.0.0` | "Every network interface I have." Use this so the phone can connect |
 | `192.168.x.x`, `10.x.x.x` | Private home/office network addresses (see NAT) |
+
+**Gotcha: `0.0.0.0` is for *listening*, not *visiting*.** A server binds it to mean "accept on any interface." A browser told to go to `http://0.0.0.0:7878` has no single machine to knock on; Windows Chrome refuses with `ERR_ADDRESS_INVALID`. Visit `localhost:7878` on the PC, or `<PC's IPv4 from ipconfig>:7878` from the phone.
+
+**Gotcha: the firewall.** The first time Chorus listens, Windows asks whether to allow it on **Private** and/or **Public** networks. Allow **Private** only: Chorus has no login, so on café Wi-Fi anyone could move your sliders. Your home Wi-Fi must be set to the Private profile, or the phone's connection is silently dropped.
 </details>
 
 ### NAT and private networks ✅
@@ -673,12 +692,45 @@ The `-> i32` isn't what you get back right away. It's what the token *eventually
 - `async move` follows the **same rule as threads**: the task might outlive the function that started it, so it must own what it uses.
 </details>
 
-### `tokio::sync::broadcast` 🔜
-**A radio station channel: one sender, many receivers, and every receiver hears every message.**
+### `tokio::sync::broadcast` ✅
+**A radio station channel: one sender, many receivers, and every receiver hears every message.** 📻
 
 <details><summary>▶ More</summary>
 
-`mpsc` is many → one. `broadcast` is one → many. NET-1 uses it so the announcer can push each new `State` to **every** connected phone. Each phone connection calls `.subscribe()` to get its own receiver.
+`mpsc` is many → one. `broadcast` is one → many. Every message is *cloned* for each listener, so the type must be `Clone` (`State` is).
+
+**In Chorus:**
+- `lib.rs`: `let (state_tx, _) = broadcast::channel::<State>(16);` The initial receiver is thrown away; nobody's listening yet.
+- The announcer thread does `emit` to the window **and** `state_tx.send(state)` for the phones. `send` returns `Err` when there are zero listeners, which is fine, hence `let _ =`.
+- `ws_handler` calls `state_tx.subscribe()` **once per phone**, right as it connects: each phone tunes its own radio and hears everything from then on.
+
+**Its two errors:**
+
+| `recv()` returns | Meaning | Chorus does |
+|---|---|---|
+| `Err(Lagged(n))` | This listener was too slow; the 16-slot buffer wrapped and it missed `n` old messages | Ignore it. Each State is a full snapshot, so the next one fixes everything |
+| `Err(Closed)` | Every sender is gone, so the station is off the air (app quitting) | `break` |
+</details>
+
+### `tokio::select!` ✅
+**Wait on several futures at once and run the branch of whichever finishes first.**
+
+<details><summary>▶ More</summary>
+
+Each phone's task has two things to listen to: the phone (`socket.recv()`) and the radio (`rx.recv()`). Awaiting one blocks the other, so `select!` waits on both:
+
+```rust
+loop {
+    tokio::select! {
+        msg = socket.recv() => { /* phone said something → apply the command */ }
+        res = rx.recv()     => { /* State changed → send it to the phone */ }
+    }
+}
+```
+
+- The shape is `name = future => { block }`. Forget the `=>` and you get a cryptic macro error ("no rules expected `}`").
+- The branch that loses is **dropped**, not paused. That's safe for both of these: nothing was consumed yet, and the next loop turn starts a fresh wait.
+- `break` inside a branch breaks the surrounding `loop`; `select!` itself is not a loop.
 </details>
 
 ---
@@ -712,7 +764,8 @@ Other extractors used in Chorus: `WebSocketUpgrade` ("this request wants a WebSo
 **Gotchas:**
 - WebSocket support needs the `ws` cargo feature on axum.
 - Two types named `Response`: use `axum::response::Response` (body type filled in), not `axum::http::Response<B>` (generic, so you get "missing generics"). Autocomplete likes to pick the wrong one.
-- `chorus::app::State` and `axum::extract::State` clash, so `server.rs` imports only `Chorus` from the engine.
+- `chorus::app::State` and `axum::extract::State` clash. `server.rs` renames the engine one on import: `use chorus::app::{Chorus, State as EngineState};`. Same type, local nickname. 🏷️
+- `.with_state()` takes **one** value. To hand handlers two things (`Chorus` and the broadcast `Sender`), bundle them in a small `#[derive(Clone)] struct AppState { chorus, state_tx }` and extract `State(app): State<AppState>`.
 </details>
 
 ### Static file serving ✅
@@ -727,7 +780,7 @@ It's started from `.setup` with `tauri::async_runtime::spawn(server::run_server(
 **Release gotcha:** bundled Tauri apps embed the frontend files *inside the binary*, so the folder won't exist on disk. We'll need to embed or serve them differently for release builds.
 </details>
 
-### The NET-1 shape 🔜
+### The NET-1 shape (steps 1–3 ✅, step 4 🔜)
 
 ```
             ┌──────── desktop window: invoke / emit (unchanged)
@@ -739,7 +792,13 @@ It's started from `.setup` with `tauri::async_runtime::spawn(server::run_server(
                               └─ JSON out ← broadcast ← announcer ← Event
 ```
 
-**The frontend transport layer:** `send(cmd, args)` and `onState(fn)` use `invoke`/`listen` when `window.__TAURI__` exists (desktop), and the WebSocket otherwise (phone). `renderState` doesn't change at all.
+**Step 3, one State change end to end:** volume key pressed → the engine's 1 s poll notices → State updated → `Event::StateChanged` → announcer → `emit` (window) + `broadcast` (every phone task) → `select!` wakes → JSON out → `renderState`.
+
+**Smooth repaint (desktop `main.js`):** with an event after *every* change, rebuilding the cards each time would delete the slider under your finger mid-drag. So cards are rebuilt only when the list of device names changes; otherwise values are updated in place, and a slider marked as `dragging` (pointerdown → pointerup) is skipped: the user's finger wins. Mute buttons send `!current.muted` from the latest State and repaint when the echo arrives, so the engine stays the single source of truth.
+
+**Polling vs notifications:** the OS volume is *polled* once a second, so a volume-key press shows up 0–1 s later (like checking the mailbox hourly 📬). The real fix is a doorbell 🔔: Windows `IAudioEndpointVolumeCallback` / macOS `AudioObjectAddPropertyListener`, which call us the instant something changes. On the roadmap.
+
+**Step 4, the frontend transport layer (🔜):** `send(cmd, args)` and `onState(fn)` use `invoke`/`listen` when `window.__TAURI__` exists (desktop), and the WebSocket otherwise (phone). `renderState` doesn't change at all.
 
 **Security note:** NET-1 has no authentication, so anyone on your Wi-Fi could control Chorus. A PIN or token comes later.
 

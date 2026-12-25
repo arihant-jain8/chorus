@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 The project is pre-release and not yet versioned, so everything to date lives
 under **Unreleased**; it will be split into a tagged `0.1.0` at the first release.
 
-## [Unreleased](https://github.com/arihant-jain8/chorus) — 2026-12-24
+## [Unreleased](https://github.com/arihant-jain8/chorus) — 2026-12-26
 
 ### Added
 - **Multi-output audio engine.** WASAPI loopback capture (`CaptureSource`) of the
@@ -49,8 +49,32 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
   `ClientCmd` enum and calls the same `Chorus` methods as the Tauri commands. The
   server gets its own `Chorus` clone via axum's `.with_state`. Bad messages are logged
   and ignored. The desktop sliders don't follow phone changes yet (step 3).
+- **NET-1 step 3: live State to the window and every phone.** The announcer thread
+  now sends each new `State` both to the webview (`emit`) and into a
+  `tokio::sync::broadcast` channel. Every WebSocket connection `subscribe()`s, gets
+  the current State as soon as it connects, and then uses `tokio::select!` to
+  wait for the phone's message *and* the next broadcast at the same time. Messages
+  look like `{"event":"state-changed","payload":{...}}`. A phone that falls behind
+  skips old States (`Lagged`), which is fine because each one is a full snapshot.
+- **OS volume polling.** Once a second the engine reads the default device's
+  volume and mute; if either differs from State (compared in whole percents, so
+  rounding never looks like a change), it updates State and announces it. Volume
+  keys and the taskbar/Control Center now show up in Chorus within about 1 s.
+- **Smooth repaint in the desktop UI.** Sink cards are rebuilt only when the list
+  of devices changes; otherwise sliders, percentages and mute buttons are updated
+  in place. A slider being dragged is never overwritten, and mute buttons send
+  `!current.muted` from the latest engine State instead of flipping a local
+  variable, so a rejected change no longer looks applied.
 
 ### Changed
+- `Event::DevicesChanged` → `Event::StateChanged`. Every successful command (sink
+  and source volume/mute) now announces it, not just device changes.
+- The engine's maintenance tick (disconnect sweep, default-device check, OS volume
+  poll) now runs on an `Instant` timer checked after every loop turn, instead of
+  only when `recv_timeout` times out, so a stream of slider commands can no longer
+  starve it.
+- Events are sent only after the `State` lock is released (lock scoped in its own
+  block), so no thread ever waits on a lock while another is announcing.
 - Renamed `Router::set_volume` → `Router::set_sink_volume` (and updated callers).
 - Renamed the Tauri command `set_volume` → `set_sink_volume` (command, handler
   list, and JS `invoke`), `Chorus::state()` → `Chorus::get_state()`, and the
