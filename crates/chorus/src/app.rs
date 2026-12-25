@@ -156,7 +156,7 @@ impl Chorus {
                             {
                                 let mut s = state_thread.lock().unwrap(); // update the whiteboard
                                 if let Some(sink) = s.sinks.get_mut(index) {
-                                    sink.volume = volume;
+                                    sink.volume = volume.clamp(0.0, 1.0);
                                 }
                         }
                             let _ = event_tx.send(Event::StateChanged);

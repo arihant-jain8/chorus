@@ -43,7 +43,7 @@ impl Router {
 
     pub fn set_sink_volume(&self, index: usize, v: f32) {
         if index < self.sinks.len() {
-            self.sinks[index].set_volume(v);
+            self.sinks[index].set_volume(v.clamp(0.0, 1.0));
         }
     }
 

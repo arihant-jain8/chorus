@@ -43,7 +43,7 @@ if (tauri) {
 
     send = (cmd, args) => {
         const key = cmd + ":" + (args.index ?? "");
-        const wait = THROTTLE_MS - Date.now() - (lastSent[key] || 0);
+        const wait = THROTTLE_MS - (Date.now() - (lastSent[key] || 0));
 
         clearTimeout(pending[key]);
         if (wait <= 0) {
