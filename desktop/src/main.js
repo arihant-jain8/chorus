@@ -1,5 +1,4 @@
-const { invoke } = window.__TAURI__.core;
-const { listen } = window.__TAURI__.event;
+import { send, onState } from "./transport.js";
 
 function pct(v) {
   return Math.round(v * 100) + "%";
@@ -10,17 +9,19 @@ let current = null;   // the latest State from the engine (source of truth)
 let sinkKey = "";     // which sinks the cards were built for, e.g. "TOBIII|MacBook Air Speakers"
 
 // ---------- helpers ----------
+// After the user touches a slider, ignore engine updates for that slider
+// for a moment: late "echoes" of our own older values are still on their way
+const HOLD_MS = 500;
+
 // Remember when a slider is being dragged, so updates don't yank it away from the user
 function trackDrag(slider) {
-  slider.addEventListener("pointerdown", () => (slider.dataset.dragging = "1"));
-  const end = () => (slider.dataset.dragging = "");
-  slider.addEventListener("pointerup", end);
-  slider.addEventListener("pointercancel", end);
-  slider.addEventListener("change", end); // fires when the drag is released
+  slider.addEventListener("input", () => {
+    slider.dataset.holdUntil = Date.now() + HOLD_MS;
+  })
 }
 
 function setSlider(slider, percentEl, v) {
-  if (slider.dataset.dragging === "1") return; // user is holding it: their finger wins
+  if (Date.now() < Number(slider.dataset.holdUntil || 0)) return; // user just touched it; their value wins
   slider.value = v;
   percentEl.textContent = pct(v);
 }
@@ -41,12 +42,12 @@ trackDrag(sourceVolumeEl);
 sourceVolumeEl.oninput = (e) => {
   const v = Number(e.target.value);
   sourcePercentEl.textContent = pct(v);
-  invoke("set_source_volume", { volume: v });
+  send("set_source_volume", { volume: v });
 };
 
 sourceMuteEl.onclick = () => {
   if (!current) return;
-  invoke("set_source_mute", { muted: !current.source_muted }); // the event will repaint the button
+  send("set_source_mute", { muted: !current.source_muted }); // the event will repaint the button
 };
 
 // ---------- sinks ----------
@@ -94,12 +95,12 @@ function buildSinks(sinks) {
     sliderEl.oninput = (e) => {
       const v = Number(e.target.value);
       percentEl.textContent = pct(v);
-      invoke("set_sink_volume", { index: i, volume: v });
+      send("set_sink_volume", { index: i, volume: v });
     };
 
     muteEl.onclick = () => {
       if (!current || !current.sinks[i]) return;
-      invoke("set_sink_mute", { index: i, muted: !current.sinks[i].muted });
+      send("set_sink_mute", { index: i, muted: !current.sinks[i].muted });
     };
 
     controlsEl.append(sliderEl, percentEl, muteEl);
@@ -136,7 +137,5 @@ function renderState(state) {
 }
 
 // first paint: ask once for the current state
-invoke("get_state").then(renderState);
-
 // after that, repaint whenever the engine announces a change
-listen("state-changed", (event) => renderState(event.payload));
+onState(renderState);

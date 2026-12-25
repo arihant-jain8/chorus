@@ -65,6 +65,16 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
   in place. A slider being dragged is never overwritten, and mute buttons send
   `!current.muted` from the latest engine State instead of flipping a local
   variable, so a rejected change no longer looks applied.
+- **NET-1 step 4: the page works in a phone browser.** New `desktop/src/transport.js`
+  exposes `send(cmd, args)` and `onState(fn)`. Inside Tauri they use `invoke` /
+  `listen`; in a plain browser they use a WebSocket to `ws://<location.host>/ws`
+  (no hardcoded IP), reconnect a second after the connection drops, and rely on the
+  server's on-connect State for the first paint. `main.js` only calls `send` and
+  `onState`, so the same page runs on desktop and phone. **NET-1 is complete.**
+- **No rubber-banding while dragging over Wi-Fi.** Phone sends are throttled to one
+  message per 50 ms per control, with a trailing send so the final position always
+  arrives. Sliders ignore engine updates for 500 ms after the last touch, so late
+  echoes of older values can't drag them back.
 
 ### Changed
 - `Event::DevicesChanged` → `Event::StateChanged`. Every successful command (sink

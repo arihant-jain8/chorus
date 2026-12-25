@@ -64,7 +64,8 @@ Chosen by the user on 2026-12-12. The checklist with status for every item is
   cpal), or fall back to per-channel elements. Also affects OS-volume polling on Mac.
   Also: detect "no software volume" at build time, put a flag in State, and grey out
   the source slider (some HDMI/USB devices have none at all). **Decided 2026-12-25:**
-  do this as a mini-project (FFI + `unsafe`) right after NET-1 step 3.
+  do this as a mini-project (FFI + `unsafe`) right after NET-1 step 3. **Postponed
+  2026-12-26:** NET-1 step 4 went first; this is still open.
 - **macOS capture permission.** Loopback needs "System Audio Recording Only"
   permission; without it the tap silently delivers zeros. For a bundled app, add
   `NSAudioCaptureUsageDescription` to the Tauri `Info.plist`. Consider a startup
@@ -73,7 +74,7 @@ Chosen by the user on 2026-12-12. The checklist with status for every item is
   default-device check) only when `recv_timeout` times out, so a steady stream of
   commands (a slider drag, a chatty phone) postpones them indefinitely. Fix: track the
   last tick with `Instant` and run the checks whenever ≥ 1 s has passed, after any
-  message. Planned for NET-1 step 3.
+  message. **Done 2026-12-26** (NET-1 step 3).
 - **Outside changes: poll now, notifications later.** Chorus reads the OS volume and
   mute only in `build()`, so volume keys and Control Center changes go unnoticed. v1:
   re-read them in the tick and send an `Event` only if they differ from State (compare
@@ -195,8 +196,11 @@ per-app capture plus the PAR-3 mixer.
 
 ## NET — Phone over LAN
 
-- **NET-1:** phone as a remote: serve the web UI plus a WebSocket command/event
-  channel over the LAN (reuses the existing bridge).
+- **NET-1 ✅ (2026-12-26):** phone as a remote: serve the web UI plus a WebSocket
+  command/event channel over the LAN (reuses the existing bridge).
+  Follow-ups: a pairing code or token (no auth today), print a visitable URL
+  (`localhost` / the LAN IP, maybe a QR code) instead of `0.0.0.0`, serve embedded
+  frontend files in release builds, and a phone-friendly layout.
 - **NET-2:** `NetworkSink` — a sink backed by a network pipe.
 - **NET-3:** transport: WebSocket carrying PCM or Opus to a browser player.
 - **Gotchas:** Wi-Fi jitter on top of clock drift, browser autoplay rules, iOS

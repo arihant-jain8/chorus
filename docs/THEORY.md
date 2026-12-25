@@ -780,7 +780,7 @@ It's started from `.setup` with `tauri::async_runtime::spawn(server::run_server(
 **Release gotcha:** bundled Tauri apps embed the frontend files *inside the binary*, so the folder won't exist on disk. We'll need to embed or serve them differently for release builds.
 </details>
 
-### The NET-1 shape (steps 1–3 ✅, step 4 🔜)
+### The NET-1 shape ✅
 
 ```
             ┌──────── desktop window: invoke / emit (unchanged)
@@ -798,7 +798,37 @@ It's started from `.setup` with `tauri::async_runtime::spawn(server::run_server(
 
 **Polling vs notifications:** the OS volume is *polled* once a second, so a volume-key press shows up 0–1 s later (like checking the mailbox hourly 📬). The real fix is a doorbell 🔔: Windows `IAudioEndpointVolumeCallback` / macOS `AudioObjectAddPropertyListener`, which call us the instant something changes. On the roadmap.
 
-**Step 4, the frontend transport layer (🔜):** `send(cmd, args)` and `onState(fn)` use `invoke`/`listen` when `window.__TAURI__` exists (desktop), and the WebSocket otherwise (phone). `renderState` doesn't change at all.
+**Step 4, the frontend transport layer:** `send(cmd, args)` and `onState(fn)` use `invoke`/`listen` when `window.__TAURI__` exists (desktop), and the WebSocket otherwise (phone). `renderState` doesn't change at all.
+
+<details><summary>▶ How <code>transport.js</code> works</summary>
+
+| | Desktop (`window.__TAURI__` exists) | Phone (plain browser) |
+|---|---|---|
+| `send(cmd, args)` | `invoke(cmd, args)` | `ws.send(JSON.stringify({ cmd, ...args }))` |
+| `onState(fn)` | `invoke("get_state")` + `listen("state-changed")` | `ws.onmessage` → `fn(msg.payload)` if `msg.event === "state-changed"` |
+
+- The WebSocket JSON was designed in step 2 to **mirror** `invoke`, so `{ cmd, ...args }` (JS *spread*: copy all of `args`' fields in) is the whole translation.
+- `ws://${location.host}/ws` points back at whatever address the phone typed, so there's no hardcoded IP.
+- No `get_state` on the phone: the server sends the current State the moment a socket connects.
+- `ws.onclose = () => setTimeout(connect, 1000)`: reconnect after a lock screen or Wi-Fi blip; the fresh on-connect State catches the page up.
+- `main.js` loads with `type="module"`, which is what allows `import { send, onState } from "./transport.js"`.
+
+**JS gotchas we hit:** a typo'd property (`ws.readState`) is just `undefined`, never an error, and `"state_changed"` vs `"state-changed"` silently never matches. Rust would have refused to compile both. Also: `a - b || 0` is `(a - b) || 0`, because `-` binds tighter than `||`; write `a - (b || 0)`.
+</details>
+
+<details><summary>▶ Echo lag: why sliders rubber-banded on the phone</summary>
+
+Every slider movement sends a command, and every command makes the engine broadcast a State **echo**. Over Wi-Fi the echoes queue up, so after you let go they keep arriving with *older* values:
+
+```
+ sent:    30 35 40 45 50   (release at 50)
+ echoes:     30....35....40....45....50   ← slider jumps back to 30 and crawls up 🐌
+```
+
+Two fixes, working together:
+1. **Throttle with a trailing send** (`transport.js`): at most one message per 50 ms per control (keyed by `cmd + index`), and the latest value is always sent at the end, so the final position is never lost. Fewer messages, shorter echo queue.
+2. **Hold after touch** (`main.js`): every `input` event sets `holdUntil = now + 500 ms`, and `setSlider` ignores engine updates until then. Late echoes land during the hold and are ignored; by the time it ends, the engine has caught up. Unlike pointerdown/pointerup tracking, this also survives the `pointercancel` mobile browsers fire mid-drag.
+</details>
 
 **Security note:** NET-1 has no authentication, so anyone on your Wi-Fi could control Chorus. A PIN or token comes later.
 
