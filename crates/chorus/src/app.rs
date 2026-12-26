@@ -1,8 +1,9 @@
 use std::error::Error;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::network::AudioChunk;
 use crate::router::Router;
 
 use cpal::Device;
@@ -54,7 +55,10 @@ pub struct Chorus {
     state: Arc<Mutex<State>>,
 }
 
-fn build(state: &Arc<Mutex<State>>) -> Result<(Router, String), Box<dyn Error>> {
+fn build(
+    state: &Arc<Mutex<State>>,
+    network: &SyncSender<AudioChunk>,
+) -> Result<(Router, String), Box<dyn Error>> {
     let host = cpal::default_host();
 
     let source_device = host
@@ -79,11 +83,20 @@ fn build(state: &Arc<Mutex<State>>) -> Result<(Router, String), Box<dyn Error>> 
 
     let capacity = (source_config.sample_rate as usize) * (source_config.channels as usize) / 10; // creating a capacity for 100ms of buffer
 
-    let router = Router::new(&source_device, &source_config, sink_specs, capacity)?;
+    let router = Router::new(
+        &source_device,
+        &source_config,
+        sink_specs,
+        capacity,
+        Some(network.clone()),
+    )?;
 
     println!("\nRouter Started\nDefault(source) : {}", source_name);
     // Setting all the sink device's volume to 100 default
     for (i, sink) in router.sinks().iter().enumerate() {
+        if !sink.is_hardware() {
+            continue;
+        }
         match AudioDevice::from_name(sink.name()) {
             Ok(dev) => match dev.set_vol(100) {
                 Ok(()) => println!("{}: {}", i, sink.name()),
@@ -121,16 +134,17 @@ fn build(state: &Arc<Mutex<State>>) -> Result<(Router, String), Box<dyn Error>> 
 }
 
 impl Chorus {
-    pub fn launch() -> (Self, Receiver<Event>) {
+    pub fn launch() -> (Self, Receiver<Event>, Receiver<AudioChunk>) {
         // (1) OUTSIDE the thread - make the slot + whiteboard
         let (tx, rx) = channel::<Command>(); // channel to receive msgs from the ui
         let (event_tx, event_rx) = channel::<Event>(); // channel to send msgs to ui
+        let (audio_tx, audio_rx) = sync_channel::<AudioChunk>(8);
         let state = Arc::new(Mutex::new(State::default()));
         let state_thread = Arc::clone(&state);
 
         std::thread::spawn(move || {
             // (2) build the booth: the thread owns ALL the cpal stuff
-            let (mut router, mut source_name) = match build(&state_thread) {
+            let (mut router, mut source_name) = match build(&state_thread, &audio_tx) {
                 Ok((r, source)) => {
                     let _ = event_tx.send(Event::StateChanged);
                     (Some(r), source)
@@ -230,7 +244,7 @@ impl Chorus {
 
                     if needs_rebuild {
                         println!("(re)Building router for: {:?}", curr);
-                        match build(&state_thread) {
+                        match build(&state_thread, &audio_tx) {
                             Ok((new_router, new_source_name)) => {
                                 router = Some(new_router);
                                 source_name = new_source_name;
@@ -268,7 +282,7 @@ impl Chorus {
             }
         });
 
-        (Chorus { tx, state }, event_rx) // event_rx is read by ui
+        (Chorus { tx, state }, event_rx, audio_rx) // event_rx is read by ui
     }
 
     // --------- Functions to send UI messages inside the audio thread loop ---------

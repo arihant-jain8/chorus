@@ -1,6 +1,9 @@
+use std::sync::mpsc::SyncSender;
+
 use cpal::{BufferSize, Device, StreamConfig};
 use volumecontrol::AudioDevice;
 
+use crate::network::{AudioChunk, NetworkSink};
 use crate::output::OutputSink;
 use crate::sink::Sink;
 use crate::source::CaptureSource;
@@ -16,6 +19,7 @@ impl Router {
         source_config: &StreamConfig,
         sink_specs: Vec<(cpal::Device, f32)>,
         capacity: usize,
+        network: Option<SyncSender<AudioChunk>>,
     ) -> Result<Router, cpal::Error> {
         let mut sinks: Vec<Box<dyn Sink>> = Vec::new();
         let mut producers = Vec::new();
@@ -35,6 +39,19 @@ impl Router {
                 }
                 Err(e) => println!("Skipping {}: {}", &sink_device, e),
             }
+        }
+
+        if let Some(tx) = network {
+            let (sink, prod) = NetworkSink::new(
+                "Phone".to_string(),
+                source_config.sample_rate,
+                source_config.channels,
+                capacity,
+                1.0,
+                tx,
+            );
+            sinks.push(Box::new(sink));
+            producers.push(prod);
         }
 
         let _source = CaptureSource::new(source_device, source_config, producers)?;

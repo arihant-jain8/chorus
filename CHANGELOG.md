@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 The project is pre-release and not yet versioned, so everything to date lives
 under **Unreleased**; it will be split into a tagged `0.1.0` at the first release.
 
-## [Unreleased](https://github.com/arihant-jain8/chorus) — 2026-12-26
+## [Unreleased](https://github.com/arihant-jain8/chorus) — 2026-12-27
 
 ### Added
 - **Multi-output audio engine.** WASAPI loopback capture (`CaptureSource`) of the
@@ -79,6 +79,21 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
   for this PC and `http://<LAN IP>:7878` for phones (detected with the
   `local-ip-address` crate; falls back to an `ipconfig` hint). The port is one
   `PORT` constant instead of two literals.
+- **NET-2: `NetworkSink`, a sink with no sound card.** `crates/chorus/src/network.rs`.
+  A pump thread empties the sink's ring buffer about every 20 ms, applies volume and
+  mute, and `try_send`s an `AudioChunk` (samples plus their sample rate and channel
+  count) into a bounded channel of 8 chunks (about 160 ms). A full channel drops the
+  chunk; a closed one marks the sink dead. `Drop` stops and joins the thread.
+- **"Phone" output in the app.** `Router::new` takes an optional audio sender and adds
+  the sink as "Phone", with its own volume and mute. `Chorus::launch()` creates the
+  channel once and now returns `(Self, Receiver<Event>, Receiver<AudioChunk>)`, so the
+  same pipe survives router rebuilds. Until NET-3, the desktop app only prints the peak
+  level about once a second.
+- **`Sink::is_hardware()`**, a default trait method. The startup "set the OS volume to
+  100%" step skips sinks that return `false`: device names match partially, so "Phone"
+  could have matched "Headphones".
+- **First automated test** (`network::tests::volume_is_applied`), and a `network_wav`
+  example that records 5 seconds of system audio through a `NetworkSink` to a `.wav`.
 
 ### Changed
 - **NET-2 step 1: `Sink` trait.** `Router` now holds `Vec<Box<dyn Sink>>` instead of

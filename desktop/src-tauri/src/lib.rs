@@ -34,7 +34,7 @@ fn get_state(chorus: tauri::State<'_, Chorus>) -> State {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let (chorus, events) = Chorus::launch(); // 1) state the engine, get handle
+    let (chorus, events, audio) = Chorus::launch(); // 1) state the engine, get handle
     let chorus_events = chorus.clone(); // clone for the announcer thread
     let chorus_server = chorus.clone(); // clone for the web server
 
@@ -54,6 +54,16 @@ pub fn run() {
                     let state = chorus_events.get_state();
                     let _ = handle.emit("state-changed", &state);
                     let _ = state_tx_announcer.send(state); // hands it to the radio station for phones
+                }
+            });
+
+            // PRETEND PHONE: prints the loudest sample about once a second
+            std::thread::spawn(move || {
+                for (i, chunk) in audio.into_iter().enumerate() {
+                    if i % 50 == 0 {
+                        let peak = chunk.samples.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+                        println!("phone peak: {peak:.3}");
+                    }
                 }
             });
 

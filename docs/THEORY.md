@@ -306,6 +306,37 @@ It's like a mail slot. Anyone with a `Sender` can drop letters in, and only the 
 - `for ev in events` loops until every sender is dropped.
 </details>
 
+### Bounded channels (`sync_channel`) ✅
+**A channel with a size limit.** A plain `channel()` grows forever if nobody reads it; `sync_channel(8)` holds 8 items.
+
+<details><summary>▶ More</summary>
+
+When it's full, `send` **waits** for room and `try_send` returns an error straight away.
+
+| `try_send` returns | Meaning | `NetworkSink` does |
+|---|---|---|
+| `Ok(())` | there was room | carries on |
+| `Full(_)` | the reader is too slow | drops the chunk, since late audio is useless |
+| `Disconnected(_)` | the reader is gone for good | marks itself dead and stops |
+
+**Why 8?** One chunk is about 20 ms, so 8 is about 160 ms: enough to ride out a hiccup without building up delay.
+</details>
+
+### The pump thread ✅
+**A worker that empties a ring buffer on a timer.** A sound card keeps asking for samples through its callback; a network has nobody asking, so we hire someone. 🪣
+
+<details><summary>▶ More</summary>
+
+```
+ capture ─push─► ring buffer ─pop─► PUMP ─► × volume ─► channel ─► (phone, NET-3)
+                                  every ~20 ms
+```
+
+**Stopping it:** dropping a `JoinHandle` does *not* stop its thread. So `Drop for NetworkSink` sets a `stop` flag, `take()`s the handle out of its `Option` (because `join` needs to own it), and joins. Without this, every router rebuild would leave another pump running.
+
+**The pipe outlives the Router:** `launch()` makes the channel once and each rebuild gets a clone of the sender. Each chunk carries its own sample rate and channel count, because a new default device may use a different format.
+</details>
+
 ### Ring buffer (SPSC) ✅
 **A fixed-size circular queue with exactly one writer and one reader, and no locks.** Picture a tube with two handles: one end pushes, the other end pops.
 
@@ -372,6 +403,16 @@ The workspace `Cargo.toml` sets `panic = "abort"` for release builds, so a panic
 **Gotcha:** a trait's methods only work if the trait is **imported**. That's why Chorus has `use cpal::traits::{DeviceTrait, HostTrait};` and `use tauri::Emitter;`. Without `Emitter`, `handle.emit(...)` doesn't exist. Not "fails," *doesn't exist*. The compiler will act like it's never heard of it.
 </details>
 
+### Default trait methods ✅
+**A trait method that comes with a body.** Types get it for free and can override it.
+
+<details><summary>▶ More</summary>
+
+**In Chorus:** `Sink::is_hardware()` returns `true` by default. `OutputSink` says nothing and gets `true`; `NetworkSink` overrides it with `false`. `build()` uses it to skip the phone when it sets every device's OS volume to 100%.
+
+**Why that matters:** the volume library looks devices up by *partial* name, and "Phone" is inside "Head**phone**s". 🪤
+</details>
+
 ### Trait objects (`Box<dyn Trait>`) ✅
 **"Some type that implements this trait, found out at runtime."** It lets one `Vec` hold different types, as long as they all fit the same plug. 🔌
 
@@ -382,7 +423,7 @@ A `Vec` needs every item to be the same size, and an `OutputSink` and a `Network
 ```
  sinks: Vec<Box<dyn Sink>>
    [0] ──► OutputSink  + its method table
-   [1] ──► NetworkSink + its method table      (coming in NET-2)
+   [1] ──► NetworkSink + its method table
 ```
 
 **In Chorus:** `Router.sinks`. The lookup only happens when the engine thread calls a method (volume, mute, the dead-sink sweep). The audio callbacks own their ring buffer ends directly and never go through it.
