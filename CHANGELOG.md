@@ -81,6 +81,11 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
   `PORT` constant instead of two literals.
 
 ### Changed
+- **NET-2 step 1: `Sink` trait.** `Router` now holds `Vec<Box<dyn Sink>>` instead of
+  `Vec<OutputSink>`, so sound card sinks and the coming `NetworkSink` can share one
+  list. `Sink` (`crates/chorus/src/sink.rs`) covers name, volume, mute and `is_dead`;
+  `OutputSink` implements it and its `device_name` field is private (use `name()`).
+  No behavior change.
 - `Event::DevicesChanged` → `Event::StateChanged`. Every successful command (sink
   and source volume/mute) now announces it, not just device changes.
 - The engine's maintenance tick (disconnect sweep, default-device check, OS volume
@@ -101,6 +106,14 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
   app is now the only frontend.
 
 ### Fixed
+- Sink volume had no upper limit, so a WebSocket message with `volume: 50` would
+  have amplified the audio 50 times. `Router::set_sink_volume` and the value stored
+  in `State` are now clamped to 0.0-1.0.
+- The phone's 50 ms send throttle never took effect: missing parentheses in
+  `transport.js` made the wait time always negative, so every message was sent
+  immediately.
+- Section labels ignored their muted color (`columns:` instead of `color:` in
+  `styles.css`).
 - A sink device that failed to open crashed the app (or silently killed the audio
   thread in debug builds). `OutputSink::new` and `CaptureSource::new` used
   `.expect()` on stream construction; they now propagate the error with `?`, so

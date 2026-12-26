@@ -372,6 +372,26 @@ The workspace `Cargo.toml` sets `panic = "abort"` for release builds, so a panic
 **Gotcha:** a trait's methods only work if the trait is **imported**. That's why Chorus has `use cpal::traits::{DeviceTrait, HostTrait};` and `use tauri::Emitter;`. Without `Emitter`, `handle.emit(...)` doesn't exist. Not "fails," *doesn't exist*. The compiler will act like it's never heard of it.
 </details>
 
+### Trait objects (`Box<dyn Trait>`) ✅
+**"Some type that implements this trait, found out at runtime."** It lets one `Vec` hold different types, as long as they all fit the same plug. 🔌
+
+<details><summary>▶ More</summary>
+
+A `Vec` needs every item to be the same size, and an `OutputSink` and a `NetworkSink` won't be. So each one lives on the heap, and the `Vec` stores a `Box` pointing at it, plus a pointer to that type's **vtable** (a table of its methods):
+
+```
+ sinks: Vec<Box<dyn Sink>>
+   [0] ──► OutputSink  + its method table
+   [1] ──► NetworkSink + its method table      (coming in NET-2)
+```
+
+**In Chorus:** `Router.sinks`. The lookup only happens when the engine thread calls a method (volume, mute, the dead-sink sweep). The audio callbacks own their ring buffer ends directly and never go through it.
+
+**Gotcha: write the type on the `Vec`.** With a bare `Vec::new()`, the first `push(Box::new(sink))` makes it a `Vec<Box<OutputSink>>`. Rust can convert one box to `Box<dyn Sink>` as you push it, but not a whole `Vec` afterwards. So: `let mut sinks: Vec<Box<dyn Sink>> = Vec::new();`
+
+**Why do the setters take `&self`, not `&mut self`?** Volume and mute are atomics, which can be changed through a shared reference (**interior mutability**). The audio callback holds its own `Arc` clones of those same atomics.
+</details>
+
 ### Derive macros (`Clone`, `Debug`, `Serialize`) ✅
 **`#[derive(...)]` asks the compiler to write the boring trait code for you.**
 

@@ -60,14 +60,10 @@ fn build(state: &Arc<Mutex<State>>) -> Result<(Router, String), Box<dyn Error>> 
     let source_device = host
         .default_output_device()
         .ok_or("No default output device")?;
-    let source_config = source_device
-        .default_output_config()?
-        .config();
+    let source_config = source_device.default_output_config()?.config();
     let source_name = source_device.to_string();
 
-    let all_outputs: Vec<Device> = host
-        .output_devices()?
-        .collect();
+    let all_outputs: Vec<Device> = host.output_devices()?.collect();
     let device_list: Vec<DeviceInfo> = all_outputs
         .iter()
         .map(|d| DeviceInfo {
@@ -88,12 +84,12 @@ fn build(state: &Arc<Mutex<State>>) -> Result<(Router, String), Box<dyn Error>> 
     println!("\nRouter Started\nDefault(source) : {}", source_name);
     // Setting all the sink device's volume to 100 default
     for (i, sink) in router.sinks().iter().enumerate() {
-        match AudioDevice::from_name(&sink.device_name) {
+        match AudioDevice::from_name(sink.name()) {
             Ok(dev) => match dev.set_vol(100) {
-                Ok(()) => println!("{}: {}", i, sink.device_name),
-                Err(e) => eprintln!("couldn't set volume for {}: {}", sink.device_name, e),
+                Ok(()) => println!("{}: {}", i, sink.name()),
+                Err(e) => eprintln!("couldn't set volume for {}: {}", sink.name(), e),
             },
-            Err(e) => eprintln!("no endpoint match for {}: {}", sink.device_name, e),
+            Err(e) => eprintln!("no endpoint match for {}: {}", sink.name(), e),
         }
     }
 
@@ -114,7 +110,7 @@ fn build(state: &Arc<Mutex<State>>) -> Result<(Router, String), Box<dyn Error>> 
             .sinks()
             .iter()
             .map(|sink| SinkState {
-                name: sink.device_name.clone(),
+                name: sink.name().to_string(),
                 volume: sink.get_volume(),
                 muted: false,
             })
@@ -138,7 +134,7 @@ impl Chorus {
                 Ok((r, source)) => {
                     let _ = event_tx.send(Event::StateChanged);
                     (Some(r), source)
-                },
+                }
                 Err(e) => {
                     eprintln!("Initial build failed, retrying every 1s: {e}");
                     (None, String::new())
@@ -158,10 +154,10 @@ impl Chorus {
                                 if let Some(sink) = s.sinks.get_mut(index) {
                                     sink.volume = volume.clamp(0.0, 1.0);
                                 }
-                        }
+                            }
                             let _ = event_tx.send(Event::StateChanged);
                         }
-                    },
+                    }
 
                     Ok(Command::SetSourceVolume(volume)) => {
                         if let Some(r) = &router {
@@ -173,7 +169,7 @@ impl Chorus {
                                 Err(e) => eprintln!("source volume error: {}", e),
                             }
                         }
-                    },
+                    }
 
                     Ok(Command::SetSourceMute(muted)) => {
                         if let Some(r) = &router {
@@ -181,11 +177,11 @@ impl Chorus {
                                 Ok(()) => {
                                     state_thread.lock().unwrap().source_muted = muted;
                                     let _ = event_tx.send(Event::StateChanged);
-                                },
+                                }
                                 Err(e) => eprintln!("source mute error: {}", e),
                             };
                         }
-                    },
+                    }
 
                     Ok(Command::SetSinkMute { index, muted }) => {
                         if let Some(r) = &router {
@@ -196,9 +192,9 @@ impl Chorus {
                                     sink.muted = muted;
                                 }
                             }
-                            let _ = event_tx.send(Event::StateChanged);     
+                            let _ = event_tx.send(Event::StateChanged);
                         }
-                    },
+                    }
 
                     // 1s passed with no card - did the default change?
                     Err(RecvTimeoutError::Timeout) => {}
@@ -216,7 +212,7 @@ impl Chorus {
                                 let mut i = 0;
                                 {
                                     s.sinks.retain(|_| {
-                                    let keep = !removed.contains(&i);
+                                        let keep = !removed.contains(&i);
                                         i += 1;
                                         keep
                                     });
@@ -227,7 +223,9 @@ impl Chorus {
                     }
 
                     // Check for default device change
-                    let curr = cpal::default_host().default_output_device().map(|d| d.to_string());
+                    let curr = cpal::default_host()
+                        .default_output_device()
+                        .map(|d| d.to_string());
                     let needs_rebuild = router.is_none() || curr.as_deref() != Some(&source_name);
 
                     if needs_rebuild {

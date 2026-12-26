@@ -2,11 +2,12 @@ use cpal::{BufferSize, Device, StreamConfig};
 use volumecontrol::AudioDevice;
 
 use crate::output::OutputSink;
+use crate::sink::Sink;
 use crate::source::CaptureSource;
 
 pub struct Router {
     _source: CaptureSource,
-    sinks: Vec<OutputSink>,
+    sinks: Vec<Box<dyn Sink>>,
 }
 
 impl Router {
@@ -16,7 +17,7 @@ impl Router {
         sink_specs: Vec<(cpal::Device, f32)>,
         capacity: usize,
     ) -> Result<Router, cpal::Error> {
-        let mut sinks = Vec::new();
+        let mut sinks: Vec<Box<dyn Sink>> = Vec::new();
         let mut producers = Vec::new();
 
         for (sink_device, vol) in sink_specs {
@@ -29,7 +30,7 @@ impl Router {
             match OutputSink::new(&sink_device, &output_config, capacity, vol) {
                 Ok((sink, prod)) => {
                     println!("Streaming on: {}", &sink_device);
-                    sinks.push(sink);
+                    sinks.push(Box::new(sink));
                     producers.push(prod);
                 }
                 Err(e) => println!("Skipping {}: {}", &sink_device, e),
@@ -51,7 +52,7 @@ impl Router {
         self.sinks.len()
     }
 
-    pub fn sinks(&self) -> &[OutputSink] {
+    pub fn sinks(&self) -> &[Box<dyn Sink>] {
         &self.sinks
     }
 
@@ -80,7 +81,7 @@ impl Router {
         self.sinks.retain(|s| {
             let dead = s.is_dead();
             if dead {
-                println!("Sink disconnected, removing: {}", s.device_name);
+                println!("Sink disconnected, removing: {}", s.name());
                 removed.push(i);
             }
             i += 1;

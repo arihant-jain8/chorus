@@ -1,8 +1,11 @@
 use axum::{
-    Router, extract::{
+    Router,
+    extract::{
         State,
         ws::{Message, WebSocket, WebSocketUpgrade},
-    }, response::Response, routing::get,
+    },
+    response::Response,
+    routing::get,
 };
 use chorus::app::{Chorus, State as EngineState};
 use serde::Deserialize;
@@ -24,7 +27,7 @@ enum ClientCmd {
 #[derive(Clone)]
 struct AppState {
     chorus: Chorus,
-    state_tx: broadcast::Sender<EngineState>
+    state_tx: broadcast::Sender<EngineState>,
 }
 
 async fn ws_handler(ws: WebSocketUpgrade, State(app): State<AppState>) -> Response {
@@ -52,7 +55,9 @@ pub async fn run_server(chorus: Chorus, state_tx: broadcast::Sender<EngineState>
 
     match local_ip_address::local_ip() {
         Ok(ip) => println!("From phone (same Wi-Fi): http://{ip}:{PORT}"),
-        Err(e) => println!("Couldn't detect this PC's IP ({e}). Run ipconfig and use the IPv4 address")
+        Err(e) => {
+            println!("Couldn't detect this PC's IP ({e}). Run ipconfig and use the IPv4 address")
+        }
     }
 
     if let Err(e) = axum::serve(listener, app).await {
@@ -60,8 +65,16 @@ pub async fn run_server(chorus: Chorus, state_tx: broadcast::Sender<EngineState>
     };
 }
 
-async fn handle_socket(mut socket: WebSocket, chorus: Chorus, mut rx: broadcast::Receiver<EngineState>) {
-    if socket.send(state_message(&chorus.get_state())).await.is_err() {
+async fn handle_socket(
+    mut socket: WebSocket,
+    chorus: Chorus,
+    mut rx: broadcast::Receiver<EngineState>,
+) {
+    if socket
+        .send(state_message(&chorus.get_state()))
+        .await
+        .is_err()
+    {
         return;
     }
 
@@ -102,5 +115,9 @@ async fn handle_socket(mut socket: WebSocket, chorus: Chorus, mut rx: broadcast:
 }
 
 fn state_message(state: &EngineState) -> Message {
-    Message::Text(serde_json::json!({"event": "state-changed", "payload": state}).to_string().into())
+    Message::Text(
+        serde_json::json!({"event": "state-changed", "payload": state})
+            .to_string()
+            .into(),
+    )
 }

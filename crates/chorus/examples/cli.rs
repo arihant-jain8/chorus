@@ -34,7 +34,7 @@ fn main() {
 
     println!("{} Active Outputs - ", router.sink_counts());
     for (i, sink) in router.sinks().iter().enumerate() {
-        println!("  {i}: {}", sink.device_name);
+        println!("  {i}: {}", sink.name());
     }
 
     println!(
