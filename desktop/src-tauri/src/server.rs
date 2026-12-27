@@ -1,5 +1,6 @@
 use axum::{
     Router,
+    body::Bytes,
     extract::{
         State,
         ws::{Message, WebSocket, WebSocketUpgrade},
@@ -28,20 +29,25 @@ enum ClientCmd {
 struct AppState {
     chorus: Chorus,
     state_tx: broadcast::Sender<EngineState>,
+    audio_tx: broadcast::Sender<Bytes>,
 }
 
-async fn ws_handler(ws: WebSocketUpgrade, State(app): State<AppState>) -> Response {
-    println!("Establishing WebSocket");
-    ws.on_upgrade(move |socket| handle_socket(socket, app.chorus, app.state_tx.subscribe()))
-}
-
-pub async fn run_server(chorus: Chorus, state_tx: broadcast::Sender<EngineState>) {
+pub async fn run_server(
+    chorus: Chorus,
+    state_tx: broadcast::Sender<EngineState>,
+    audio_tx: broadcast::Sender<Bytes>,
+) {
     let frontend_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../src");
 
     let app = Router::new()
         .route("/ws", get(ws_handler))
+        .route("/audio", get(audio_handler))
         .fallback_service(ServeDir::new(frontend_dir))
-        .with_state(AppState { chorus, state_tx });
+        .with_state(AppState {
+            chorus,
+            state_tx,
+            audio_tx,
+        });
 
     let listener = match TcpListener::bind(format!("0.0.0.0:{}", PORT)).await {
         Ok(l) => l,
@@ -63,6 +69,24 @@ pub async fn run_server(chorus: Chorus, state_tx: broadcast::Sender<EngineState>
     if let Err(e) = axum::serve(listener, app).await {
         eprintln!("Server failed to start: {e}");
     };
+}
+
+fn state_message(state: &EngineState) -> Message {
+    Message::Text(
+        serde_json::json!({"event": "state-changed", "payload": state})
+            .to_string()
+            .into(),
+    )
+}
+
+async fn ws_handler(ws: WebSocketUpgrade, State(app): State<AppState>) -> Response {
+    println!("Establishing WebSocket");
+    ws.on_upgrade(move |socket| handle_socket(socket, app.chorus, app.state_tx.subscribe()))
+}
+
+async fn audio_handler(ws: WebSocketUpgrade, State(app): State<AppState>) -> Response {
+    println!("Establishing WebSocket");
+    ws.on_upgrade(move |socket| handle_audio(socket, app.audio_tx.subscribe()))
 }
 
 async fn handle_socket(
@@ -114,10 +138,26 @@ async fn handle_socket(
     println!("Phone disconnected");
 }
 
-fn state_message(state: &EngineState) -> Message {
-    Message::Text(
-        serde_json::json!({"event": "state-changed", "payload": state})
-            .to_string()
-            .into(),
-    )
+async fn handle_audio(mut socket: WebSocket, mut rx: broadcast::Receiver<Bytes>) {
+    loop {
+        tokio::select! {
+            // the phone never sends us anything here, but this notices when it leaves
+            msg = socket.recv() => {
+                match msg {
+                    Some(Ok(_)) => {},
+                    _ => break,
+                }
+            }
+
+            res = rx.recv() => {
+                match res {
+                    Ok(bytes) => { // send message, break if that falls
+                        if socket.send(Message::Binary(bytes)).await.is_err() { break; }
+                    },
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}, // do nothing, skip the old audio
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
+    }
 }

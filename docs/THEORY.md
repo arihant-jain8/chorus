@@ -4,7 +4,7 @@
 
 **How to use this file:** each concept has a one-line summary and an analogy, plus a pointer to **where it shows up in Chorus**. The deeper explanation sits inside a collapsible ▶ block, so you can skim the headlines and open only what you need.
 
-**Status tags:** ✅ *used in Chorus today* · 🔜 *coming soon (rest of NET-1 and later)*
+**Status tags:** ✅ *used in Chorus today* · 🔜 *not used yet, on the roadmap*
 
 **Maintenance rule:** when a feature introduces a new concept, add it here in the same commit.
 
@@ -22,6 +22,7 @@
 8. [Networking basics](#8-networking-basics)
 9. [Async Rust](#9-async-rust)
 10. [The web server stack (NET-1)](#10-the-web-server-stack-net-1)
+11. [Audio to the phone (NET-3)](#11-audio-to-the-phone-net-3)
 
 ---
 
@@ -80,6 +81,8 @@ You don't call the speaker. **The speaker calls you.** `build_output_stream(conf
 <details><summary>▶ More</summary>
 
 Chorus sizes each ring buffer for about **100 ms** of audio (`app.rs`, "creating a capacity for 100ms of buffer"). That's enough slack to survive a hiccup, and small enough that video and audio still feel in sync.
+
+**The phone adds more on top:** up to ~20 ms waiting for the pump thread, a 100 ms cushion in the browser, plus Wi-Fi and the phone's own audio delay. That's why it plays a moment behind the PC.
 </details>
 
 ### Xrun (underrun / overrun) ✅
@@ -106,7 +109,7 @@ These are common and usually harmless, so Chorus **ignores** `ErrorKind::Xrun` i
 
 <details><summary>▶ More</summary>
 
-Every audio device has its own crystal clock, and no two crystals agree perfectly. If the source runs at 48 000.0 Hz and a sink at 47 998.5 Hz, the sink's buffer slowly fills up (or drains). Today the ring buffer absorbs it. Long-term, the fix is resampling (RES-1/2 in the roadmap).
+Every audio device has its own crystal clock, and no two crystals agree perfectly. If the source runs at 48 000.0 Hz and a sink at 47 998.5 Hz, the sink's buffer slowly fills up (or drains). Today the ring buffer absorbs it. The phone has its own clock too: `player.js` copes by dropping a chunk when more than 300 ms are queued, and restarting its cushion when it runs dry. Long-term, the fix is resampling (RES-1/2 in the roadmap).
 </details>
 
 ---
@@ -148,7 +151,7 @@ The rule: at any moment you can have **many `&`** OR **one `&mut`**, never both.
  chorus_events  ──► announcer thread ┘
 ```
 
-**The most common pattern in Rust concurrency:** *clone a handle, move the clone into something long-lived.* Chorus does it with `chorus.clone()` and `app.handle().clone()`, and NET-1 will do it once per phone connection.
+**The most common pattern in Rust concurrency:** *clone a handle, move the clone into something long-lived.* Chorus does it with `chorus.clone()` and `app.handle().clone()`, and the web server does it once per phone connection.
 </details>
 
 ### Closures (and "secret structs") ✅
@@ -283,10 +286,11 @@ A handy trick when you need a value out of the locked section: make the block *p
 
 <details><summary>▶ More</summary>
 
-**In Chorus (`output.rs`):**
+**In Chorus (`output.rs`, and the same three in `network.rs`):**
 - `volume: Arc<AtomicU32>`. There's no `AtomicF32`, so the `f32` is stored as its raw bits with `to_bits()` and read back with `f32::from_bits()`. It's sneaky, it's legal, and everybody does it.
 - `muted: Arc<AtomicBool>`. The UI writes it, and the callback reads it.
 - `dead: Arc<AtomicBool>`. **The reverse direction:** the *error callback* writes `true` on `DeviceNotAvailable`, and the engine thread reads it with `is_dead()` and cleans up. The rule: never do the cleanup inside the callback. Raise a flag and let someone calmer handle it.
+- `stop: Arc<AtomicBool>` (`NetworkSink` only). `Drop` writes it, and the pump thread reads it on every lap.
 
 `Ordering::Relaxed` means "I just need this one value to be consistent. Don't make any promises about other memory." That's fine for independent flags.
 </details>
@@ -328,7 +332,7 @@ When it's full, `send` **waits** for room and `try_send` returns an error straig
 <details><summary>▶ More</summary>
 
 ```
- capture ─push─► ring buffer ─pop─► PUMP ─► × volume ─► channel ─► (phone, NET-3)
+ capture ─push─► ring buffer ─pop─► PUMP ─► × volume ─► channel ─► phone
                                   every ~20 ms
 ```
 
@@ -352,7 +356,7 @@ When it's full, `send` **waits** for room and `try_send` returns an error straig
 
 It's lock-free because the writer only moves the write position and the reader only moves the read position. Each side reads the other's position atomically. That makes it safe to use **inside audio callbacks**, unlike a mutex.
 
-**In Chorus:** each sink has one `HeapRb<f32>`, split into a `HeapProd` and a `HeapCons`. The **source** callback holds *all* the producers (gathered into one `Vec`) and pushes every chunk into each one. Each **sink** callback holds its own consumer. That's how one input fans out to N outputs.
+**In Chorus:** each sink has one `HeapRb<f32>`, split into a `HeapProd` and a `HeapCons`. The **source** callback holds *all* the producers (gathered into one `Vec`) and pushes every chunk into each one. Each **sink** holds its own consumer: in the output callback for a sound card, in the pump thread for the phone. That's how one input fans out to N outputs.
 </details>
 
 ---
@@ -433,6 +437,18 @@ A `Vec` needs every item to be the same size, and an `OutputSink` and a `Network
 **Why do the setters take `&self`, not `&mut self`?** Volume and mute are atomics, which can be changed through a shared reference (**interior mutability**). The audio callback holds its own `Arc` clones of those same atomics.
 </details>
 
+### Unit tests (`#[test]`) ✅
+**Small functions that run your code with known input and check the output.** `cargo test -p chorus --lib` runs them, no headphones needed.
+
+<details><summary>▶ More</summary>
+
+**In Chorus (`network.rs`):** `volume_is_applied` pushes four samples through a `NetworkSink` at half volume and checks they come out halved. `chunk_to_bytes` checks the exact bytes a phone receives.
+
+- `#[cfg(test)]` means "only compile this when testing", so it never ends up in the app.
+- `rx.recv_timeout(1s)` instead of `recv()`: a broken pump fails the test rather than hanging it.
+- **Gotcha: `_sink`, not `_`.** A plain `_` drops the sink immediately, which stops the pump before any audio gets through.
+</details>
+
 ### Derive macros (`Clone`, `Debug`, `Serialize`) ✅
 **`#[derive(...)]` asks the compiler to write the boring trait code for you.**
 
@@ -501,9 +517,10 @@ Chorus uses both directions:
 - One owner means no fights over who changes the router, and no locks around audio objects.
 - The `Chorus` handle is just `{ tx: Sender<Command>, state: Arc<Mutex<State>> }`. It's cheap to clone and safe to hand to anyone.
 
-**The timeout tick** (once per second) is the DJ glancing at the room:
+**The maintenance tick** (once per second) is the DJ glancing at the room:
 1. **Sweep:** remove sinks whose `dead` flag is set.
 2. **Rebuild check:** if the default output device changed (or there's no router yet), rebuild.
+3. **OS volume check:** if the volume keys changed the source's volume or mute, update State and announce it.
 </details>
 
 ### Implicit retry ✅
@@ -585,6 +602,8 @@ There are only two directions:
  4. announcer ── emit("state-changed", State) ──► listen(...) ──► renderState()   (live update)
 ```
 
+The phone runs the same loop with a WebSocket in place of `invoke` and `emit`: see [section 10](#10-the-web-server-stack-net-1).
+
 ---
 
 ## 8. Networking basics
@@ -644,7 +663,7 @@ In Rust, `socket` + `bind` + `listen` collapse into `TcpListener::bind("0.0.0.0:
 | Connection | Yes | No |
 | Delivery | Everything arrives, in order | Maybe, in any order, possibly never |
 | Analogy | A phone call | Throwing postcards over a wall |
-| Chorus uses | **NET-1** (HTTP and WebSocket run on TCP) | Maybe for streaming audio later (NET-4, WebRTC) |
+| Chorus uses | **NET-1 and NET-3** (HTTP and WebSocket run on TCP) | Not yet. NET-4 (WebRTC) will use it for audio, where a late packet is worthless |
 
 ### HTTP ✅
 **Request → response, then done.** The browser asks for `/index.html` and gets it back. The server can never speak first.
@@ -670,10 +689,17 @@ That's why HTTP alone can't push live updates to the phone. It has the same limi
 ```
 The URL scheme is `ws://` (or `wss://` for the encrypted version), not `http://`.
 
-**In Chorus (`server.rs`, NET-1 step 2):**
+**In Chorus (`server.rs`), two sockets:**
+
+| Route | Carries | Direction |
+|---|---|---|
+| `/ws` | JSON text: commands and State | both ways |
+| `/audio` | binary audio chunks | PC → phone |
+
 - `.route("/ws", get(ws_handler))` sends upgrade requests to `ws_handler`.
-- `ws_handler` calls `ws.on_upgrade(move |socket| handle_socket(socket, chorus))`. That returns the `101` response right away and saves the closure for when the pipe opens. It needs `move` because the handler has already returned by then.
-- `handle_socket` loops on `while let Some(Ok(msg)) = socket.recv().await`. `None` means the browser left (Beej: `recv()` returned 0), so the loop ends. Text messages are parsed into `ClientCmd` and passed to the same `Chorus` methods the Tauri commands use.
+- `ws_handler` calls `ws.on_upgrade(move |socket| handle_socket(...))`. That returns the `101` response right away and saves the closure for when the pipe opens. It needs `move` because the handler has already returned by then.
+- `handle_socket` sends the current State, then loops on a `tokio::select!` that waits for the phone's next message *or* the next State broadcast. If `socket.recv()` gives `None` or an error, the browser left (Beej: `recv()` returned 0), so the loop ends. Text messages are parsed into `ClientCmd` and passed to the same `Chorus` methods the Tauri commands use.
+- `handle_audio` has the same shape, but forwards audio and only listens to notice when the phone leaves.
 
 Test by hand from a browser console:
 ```js
@@ -817,8 +843,8 @@ loop {
 
 | Tauri | axum |
 |---|---|
-| `.manage(chorus)` | `.with_state(chorus)` on the Router |
-| `chorus: tauri::State<'_, Chorus>` | `State(chorus): State<Chorus>` (the pattern unpacks the wrapper) |
+| `.manage(chorus)` | `.with_state(app_state)` on the Router |
+| `chorus: tauri::State<'_, Chorus>` | `State(app): State<AppState>` (the pattern unpacks the wrapper) |
 
 Other extractors used in Chorus: `WebSocketUpgrade` ("this request wants a WebSocket").
 
@@ -826,7 +852,7 @@ Other extractors used in Chorus: `WebSocketUpgrade` ("this request wants a WebSo
 - WebSocket support needs the `ws` cargo feature on axum.
 - Two types named `Response`: use `axum::response::Response` (body type filled in), not `axum::http::Response<B>` (generic, so you get "missing generics"). Autocomplete likes to pick the wrong one.
 - `chorus::app::State` and `axum::extract::State` clash. `server.rs` renames the engine one on import: `use chorus::app::{Chorus, State as EngineState};`. Same type, local nickname. 🏷️
-- `.with_state()` takes **one** value. To hand handlers two things (`Chorus` and the broadcast `Sender`), bundle them in a small `#[derive(Clone)] struct AppState { chorus, state_tx }` and extract `State(app): State<AppState>`.
+- `.with_state()` takes **one** value. To hand handlers several things, bundle them in a small `#[derive(Clone)] struct AppState { chorus, state_tx, audio_tx }`.
 </details>
 
 ### Static file serving ✅
@@ -834,9 +860,9 @@ Other extractors used in Chorus: `WebSocketUpgrade` ("this request wants a WebSo
 
 <details><summary>▶ More</summary>
 
-**In Chorus (`desktop/src-tauri/src/server.rs`):** `Router::new().fallback_service(ServeDir::new(dir))`. There are no specific routes yet, so every request falls through to the **fallback**: a catch-all that looks the path up as a file in `desktop/src` (`/` → `index.html`). The folder path is built at compile time with `concat!(env!("CARGO_MANIFEST_DIR"), "/../src")`, so it works no matter which folder you launch from.
+**In Chorus (`desktop/src-tauri/src/server.rs`):** `.fallback_service(ServeDir::new(dir))`. A request that isn't `/ws` or `/audio` falls through to the **fallback**: a catch-all that looks the path up as a file in `desktop/src` (`/` → `index.html`). The folder path is built at compile time with `concat!(env!("CARGO_MANIFEST_DIR"), "/../src")`, so it works no matter which folder you launch from.
 
-It's started from `.setup` with `tauri::async_runtime::spawn(server::run_server())`: calling the async fn builds the Future, `spawn` hands it to Tauri's tokio runtime, and setup carries on without waiting. If `bind` fails (port taken), the server prints an error and returns; the desktop app keeps working.
+It's started from `.setup` with `tauri::async_runtime::spawn(server::run_server(...))`: calling the async fn builds the Future, `spawn` hands it to Tauri's tokio runtime, and setup carries on without waiting. If `bind` fails (port taken), the server prints an error and returns; the desktop app keeps working.
 
 **Release gotcha:** bundled Tauri apps embed the frontend files *inside the binary*, so the folder won't exist on disk. We'll need to embed or serve them differently for release builds.
 </details>
@@ -853,13 +879,13 @@ It's started from `.setup` with `tauri::async_runtime::spawn(server::run_server(
                               └─ JSON out ← broadcast ← announcer ← Event
 ```
 
-**Step 3, one State change end to end:** volume key pressed → the engine's 1 s poll notices → State updated → `Event::StateChanged` → announcer → `emit` (window) + `broadcast` (every phone task) → `select!` wakes → JSON out → `renderState`.
+**One State change, end to end:** volume key pressed → the engine's 1 s poll notices → State updated → `Event::StateChanged` → announcer → `emit` (window) + `broadcast` (every phone task) → `select!` wakes → JSON out → `renderState`.
 
-**Smooth repaint (desktop `main.js`):** with an event after *every* change, rebuilding the cards each time would delete the slider under your finger mid-drag. So cards are rebuilt only when the list of device names changes; otherwise values are updated in place, and a slider marked as `dragging` (pointerdown → pointerup) is skipped: the user's finger wins. Mute buttons send `!current.muted` from the latest State and repaint when the echo arrives, so the engine stays the single source of truth.
+**Smooth repaint (desktop `main.js`):** with an event after *every* change, rebuilding the cards each time would delete the slider under your finger mid-drag. So cards are rebuilt only when the list of device names changes; otherwise values are updated in place, and a slider you touched in the last 500 ms is skipped: the user's finger wins. Mute buttons send `!current.muted` from the latest State and repaint when the echo arrives, so the engine stays the single source of truth.
 
 **Polling vs notifications:** the OS volume is *polled* once a second, so a volume-key press shows up 0–1 s later (like checking the mailbox hourly 📬). The real fix is a doorbell 🔔: Windows `IAudioEndpointVolumeCallback` / macOS `AudioObjectAddPropertyListener`, which call us the instant something changes. On the roadmap.
 
-**Step 4, the frontend transport layer:** `send(cmd, args)` and `onState(fn)` use `invoke`/`listen` when `window.__TAURI__` exists (desktop), and the WebSocket otherwise (phone). `renderState` doesn't change at all.
+**The frontend transport layer:** `send(cmd, args)` and `onState(fn)` use `invoke`/`listen` when `window.__TAURI__` exists (desktop), and the WebSocket otherwise (phone). `renderState` doesn't change at all.
 
 <details><summary>▶ How <code>transport.js</code> works</summary>
 
@@ -868,7 +894,7 @@ It's started from `.setup` with `tauri::async_runtime::spawn(server::run_server(
 | `send(cmd, args)` | `invoke(cmd, args)` | `ws.send(JSON.stringify({ cmd, ...args }))` |
 | `onState(fn)` | `invoke("get_state")` + `listen("state-changed")` | `ws.onmessage` → `fn(msg.payload)` if `msg.event === "state-changed"` |
 
-- The WebSocket JSON was designed in step 2 to **mirror** `invoke`, so `{ cmd, ...args }` (JS *spread*: copy all of `args`' fields in) is the whole translation.
+- The WebSocket JSON was designed to **mirror** `invoke`, so `{ cmd, ...args }` (JS *spread*: copy all of `args`' fields in) is the whole translation.
 - `ws://${location.host}/ws` points back at whatever address the phone typed, so there's no hardcoded IP.
 - No `get_state` on the phone: the server sends the current State the moment a socket connects.
 - `ws.onclose = () => setTimeout(connect, 1000)`: reconnect after a lock screen or Wi-Fi blip; the fresh on-connect State catches the page up.
@@ -891,9 +917,87 @@ Two fixes, working together:
 2. **Hold after touch** (`main.js`): every `input` event sets `holdUntil = now + 500 ms`, and `setSlider` ignores engine updates until then. Late echoes land during the hold and are ignored; by the time it ends, the engine has caught up. Unlike pointerdown/pointerup tracking, this also survives the `pointercancel` mobile browsers fire mid-drag.
 </details>
 
-**Security note:** NET-1 has no authentication, so anyone on your Wi-Fi could control Chorus. A PIN or token comes later.
+**Security note:** nothing checks who connects. Anyone on your Wi-Fi can control Chorus and, through `/audio`, listen to whatever the PC is playing. A PIN or token comes later.
 
 ---
+
+## 11. Audio to the phone (NET-3)
+
+### The NET-3 shape ✅
+```
+ pump ─► audio_rx ─► forwarder thread ─► broadcast ─┬─► /audio socket ─► phone 1
+                     (chunk → bytes)                └─► /audio socket ─► phone 2
+```
+It's the same radio-station pattern as State, on its own WebSocket, so audio can't hold up the sliders and only phones that tap "listen" receive it.
+
+### Packing bytes (serialization) ✅
+**A WebSocket carries bytes, not structs, so both sides agree on a fixed order.**
+
+<details><summary>▶ More</summary>
+
+```
+ bytes 0–3        4–7             8–11       12–15   ...
+ sample_rate u32  channels u32    f32        f32
+```
+
+- **Little-endian** = smallest byte first: `48000` → `[128, 187, 0, 0]`, because 128 + 187 × 256 = 48000.
+- `channels` is widened to `u32` so the header is 8 bytes. JavaScript's `Float32Array` can only start at a position divisible by 4.
+- **Why not JSON?** Stereo at 48 kHz is 96,000 numbers a second. Raw is always 4 bytes each.
+- `Bytes` is cheap to clone (it bumps a counter, like `Arc`), so a chunk is packed once however many phones listen.
+</details>
+
+### Scheduled playback and the jitter buffer ✅
+**Chunks arrive unevenly but must play without gaps, so start a little late and line them up end to end.**
+
+<details><summary>▶ More</summary>
+
+```
+ arrives:    1  2    3 4      5
+ plays:             [ 1 ][ 2 ][ 3 ][ 4 ][ 5 ]
+             └100 ms┘
+```
+
+`nextTime` in `player.js` is where the last chunk ends.
+
+| Situation | What happens |
+|---|---|
+| `nextTime` is in the past (ran dry) | restart 100 ms ahead, with an audible gap |
+| more than 300 ms queued | drop the chunk, so delay can't keep growing |
+
+**The trade-off:** a bigger cushion survives worse Wi-Fi but plays later.
+
+**Interleaving:** we send `L R L R`, but the browser wants each channel separately, so the player splits them.
+</details>
+
+### Boost and the limiter ✅
+**Boost multiplies every sample. A limiter catches the ones that would go past 1.0, because a speaker can't play those and they crackle.**
+
+<details><summary>▶ More</summary>
+
+```
+ chunk ─► gain (× boost) ─► limiter ─► trim ─► speaker        (at 1x: straight to the speaker)
+```
+
+- The limiter is the browser's `DynamicsCompressorNode` with a high `ratio`: above the `threshold`, louder input barely gets louder.
+- **Gotcha: a low threshold sounds dirty.** Our first version started squashing at -6 dB (half volume), so at 8x it was working constantly. On a music-like test signal the clean-to-noise ratio was 16 dB; moving the threshold to -1 dB raised it to 42 dB.
+- That node also raises the overall volume a little on its own, so `trim` turns it back down.
+- Boost raises *everything*, including hiss. Fixing a quiet source is always better.
+</details>
+
+### Matching the sample rate ✅
+**Run the browser's audio engine at the chunks' own rate.** Otherwise the browser converts every chunk separately, and each join leaves a tiny click, about 50 a second, which sounds like static. `openAudio(sampleRate)` in `player.js` rebuilds the engine when the rate changes.
+
+### Feedback loop gotcha ✅
+Listening from a browser on the *same* PC makes Chorus capture its own output and send it round again. The buttons are hidden in the desktop window and on `localhost`, but opening the PC's Wi-Fi address on the PC itself still shows them.
+
+### Which volume sliders reach the phone? ✅
+```
+ app's own slider ─► Windows mixer ─► [Chorus captures here] ─► Windows volume ─► ears
+                                              └─► Phone slider ─► phone's own volume
+```
+Anything **before** the capture point changes the phone's loudness; the main Windows volume doesn't (measured 2026-12-28 on the Audiocular D07: 66% → 31% left the captured level unchanged). So a quiet phone means something *before* the capture point is turning the music down.
+
+**Gotcha: call ducking.** Windows can lower other apps by 80% during a call (`mmsys.cpl` → Communications → "Do nothing" turns it off), and Discord has its own Attenuation setting. On 2026-12-28 Spotify reached Chorus at a peak of about 0.1 with its slider at 100%, then 0.73 after Discord was closed. Ducking is the likely cause, not a proven one.
 
 ## Further reading
 
@@ -908,3 +1012,4 @@ Two fixes, working together:
 | tokio | Tutorial: https://tokio.rs/tokio/tutorial |
 | axum | Docs: https://docs.rs/axum/latest/axum/ · Examples (`static-file-server`, `websockets`, `chat`): https://github.com/tokio-rs/axum/tree/main/examples |
 | Tauri IPC | https://v2.tauri.app/develop/calling-rust/ |
+| Web Audio | MDN: https://developer.mozilla.org/en-US/docs/Web/API/Web_Audio_API |

@@ -4,13 +4,14 @@ Every feature on the roadmap, with its status. **Tick a box in the same commit t
 ships the feature.** Details and design notes for each item live in `ROADMAP.md`;
 shipped changes are described in `../CHANGELOG.md`.
 
-_Last updated: 2026-12-12_
+_Last updated: 2026-12-28_
 
 **Status:** ✅ done · 🚧 in progress · ⬜ not started
 **Size:** Tiny (no code) · Small (an evening) · Medium (a few sessions) · Large · Very large · Huge
 
 **Chosen order (2026-12-12):** NET → Track C (per-app routing) → Track A (app & UI).
 The other tracks follow, or get pulled in when a feature above needs them.
+**Now:** NET-1 to NET-3 are done; NET-4 is next.
 
 ---
 
@@ -22,11 +23,12 @@ The other tracks follow, or get pulled in when a feature above needs them.
 | ✅ | Actor core (`Chorus` handle + audio thread) | The UI can control the engine without touching audio objects |
 | ✅ | Tauri control view | Source + per-sink volume and mute |
 | ✅ | Source-follower | Re-taps automatically when the default device changes |
-| ✅ | Events (`emit` / `listen`) | UI repaints when the engine changes; no polling |
+| ✅ | Events (`emit` / `listen`) | UI repaints when the engine changes; the UI never polls |
 | ✅ | Remove the old egui frontend | One frontend (Tauri) |
 | ✅ | Error recovery | A failing device is skipped; a failed build retries every 1 s |
 | ✅ | Startup race fix | UI can't get stuck empty at launch |
 | ✅ | Disconnect detection | An unplugged sink disappears; the others keep playing |
+| ✅ | Automated tests | First unit tests, for `NetworkSink` (`cargo test -p chorus --lib`) |
 
 ---
 
@@ -34,15 +36,16 @@ The other tracks follow, or get pulled in when a feature above needs them.
 
 | Status | # | Feature | Size | What it gives you | Notes |
 |:---:|---|---|---|---|---|
-| ✅ | NET-1 | Phone as a remote | Medium | Open `http://<pc-ip>:<port>` on your phone and control Chorus | **Done 2026-12-26.** An axum server on `0.0.0.0:7878` serves the page, a `/ws` WebSocket route turns JSON commands into `Chorus` calls, every State change is broadcast live to the desktop window and all connected phones, and `transport.js` lets the same page talk over `invoke` (desktop) or the WebSocket (phone), with reconnect, send throttling and a post-drag hold. Tested on Windows with PC and phone browsers. Known gaps: no authentication, and release builds need the frontend served from embedded files. Needs an HTTP + WebSocket server inside Chorus (async Rust). The page can't use Tauri `invoke` on a phone, so the frontend sends commands through a small layer: `invoke` on desktop, WebSocket on the phone |
-| ✅ | NET-2 | `NetworkSink` | Large | A sink that sends audio over the network instead of to a sound card | **Done (2026-12-27):** ring buffer → pump thread (~20 ms) → bounded channel of `AudioChunk`s; shows up as the "Phone" output. Nothing reaches a phone yet: that's NET-3 |
-| ⬜ | NET-3 | Phone as a speaker, casual sync | Large | Your phone plays Chorus audio (about 100–300 ms behind) | WebSocket carrying PCM or Opus → browser Web Audio (scheduled `AudioBufferSourceNode`s; AudioWorklet needs https) + small jitter buffer + "Tap to listen" button (browsers block autoplay) |
-| ⬜ | NET-4 | Better transport (WebRTC + Opus) | Large | Lower, steadier latency | Signaling is simple on a LAN |
+| ✅ | NET-1 | Phone as a remote | Medium | Open `http://<pc-ip>:7878` on your phone and control Chorus | **Done 2026-12-26.** An axum server serves the page; a `/ws` WebSocket carries commands in and live State out; `transport.js` lets the same page run in the window and on the phone. Known gaps: no login, and release builds need the frontend served from embedded files |
+| ✅ | NET-2 | `NetworkSink` | Large | An output that sends audio over the network instead of to a sound card | **Done 2026-12-27.** Ring buffer → pump thread (~20 ms) → bounded channel of `AudioChunk`s. Shows up as the "Phone" output with its own volume and mute |
+| ✅ | NET-3 | Phone as a speaker, casual sync | Large | Your phone plays Chorus audio, a moment behind the PC | **Done 2026-12-28.** Raw f32 PCM over an `/audio` WebSocket; `player.js` queues the chunks end to end with a 100 ms cushion, behind a "Tap to listen" button. "Boost" (1x–8x) for quiet music. About 3 Mbit/s per phone. Known gaps: no Opus yet, all phones share one "Phone" volume, locking the phone may stop playback |
+| ⬜ | NET-4 | Better transport (WebRTC + Opus) | Large | Lower, steadier delay and far less Wi-Fi traffic | **Next up.** Signaling can reuse the existing `/ws` socket |
 | ⬜ | NET-5 | Tight sync with local speakers | Huge | Phone and PC speakers play in step (multi-room) | Hardest item on the roadmap. Timestamped frames + shared clock; reuses RES-2 drift correction |
 | ⬜ | NET-6 | Multiple phones + discovery | Medium | Several phones, each its own sink and volume; join by QR code | |
 
 Gotchas: Wi-Fi jitter, browser autoplay rules, iOS Safari stops audio on screen lock,
-bandwidth (raw PCM ~1.5–3 Mbit/s is fine on a LAN), a PIN or token for LAN security.
+bandwidth (raw PCM is about 3 Mbit/s per phone, fine on a LAN). **Security:** until there is
+a PIN or token, anyone on the network can control Chorus *and listen to the PC*.
 Prior art: Snapcast.
 
 ---
@@ -71,7 +74,7 @@ plays that app twice; fix later with exclude mode.
 | Status | # | Feature | Size | What it gives you | Notes |
 |:---:|---|---|---|---|---|
 | ⬜ | A-1 | Setup screen | Large | Launch → pick devices → Start; while running, go back, change ticks, Apply | Includes new-device detection and keeping volumes across rebuilds. Decided 2026-12-12 |
-| ⬜ | A-2 | Smooth UI repaint | Small | No flash; sliders don't jump mid-drag | Benefits the phone remote too |
+| ✅ | A-2 | Smooth UI repaint | Small | No flash; sliders don't jump while you move them | **Done 2026-12-26** with NET-1: cards update in place, and a slider ignores engine updates for 500 ms after you touch it |
 | ⬜ | A-3 | Stop button | Small | Stop routing without quitting | After A-1 |
 | ⬜ | A-4 | Tray icon + pop-up panel | Medium | Small panel by the tray icon, launch at login, hotkeys | |
 | ⬜ | A-5 | VU meters | Medium | Live level bar per device | RMS in the callback, throttled events |

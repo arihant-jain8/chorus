@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 The project is pre-release and not yet versioned, so everything to date lives
 under **Unreleased**; it will be split into a tagged `0.1.0` at the first release.
 
-## [Unreleased](https://github.com/arihant-jain8/chorus) — 2026-12-27
+## [Unreleased](https://github.com/arihant-jain8/chorus) — 2026-12-28
 
 ### Added
 - **Multi-output audio engine.** WASAPI loopback capture (`CaptureSource`) of the
@@ -27,7 +27,6 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
 - **Events rung (push UI updates).** The audio thread announces changes over a
   second `Event` channel; a Tauri `.setup` bridge thread `emit`s `state-changed`
   to the webview, which `listen`s and repaints. Replaces the old 1.5 s polling.
-  `launch()` now returns `(Self, Receiver<Event>)`.
 - **Dark color palette** matching the UI mockup.
 - **Architecture map** at `docs/architecture.html` — a self-contained, expandable
   page documenting every struct, its fields and methods, and the audio, control,
@@ -37,25 +36,22 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
   ownership, threads, errors, actor pattern, Tauri IPC, networking, async, axum),
   explained from scratch with collapsible details and pointers into the code.
 - **This changelog.**
-
-- **NET-1 step 1: web server for phones.** An axum server (`desktop/src-tauri/src/server.rs`)
-  starts from Tauri's `.setup` on `0.0.0.0:7878` and serves the frontend folder with
-  `ServeDir`, so a phone on the same Wi-Fi can open `http://<pc-ip>:7878` and load the
-  page. A failed bind logs an error instead of crashing. Controls don't work in the
-  browser yet (no `window.__TAURI__`); that's NET-1 steps 2–4.
-- **NET-1 step 2: WebSocket commands.** A `/ws` route upgrades to a WebSocket; each
-  connection gets its own task that parses JSON messages (e.g.
-  `{"cmd":"set_sink_volume","index":0,"volume":0.3}`) into an internally tagged
-  `ClientCmd` enum and calls the same `Chorus` methods as the Tauri commands. The
-  server gets its own `Chorus` clone via axum's `.with_state`. Bad messages are logged
-  and ignored. The desktop sliders don't follow phone changes yet (step 3).
-- **NET-1 step 3: live State to the window and every phone.** The announcer thread
-  now sends each new `State` both to the webview (`emit`) and into a
-  `tokio::sync::broadcast` channel. Every WebSocket connection `subscribe()`s, gets
-  the current State as soon as it connects, and then uses `tokio::select!` to
-  wait for the phone's message *and* the next broadcast at the same time. Messages
-  look like `{"event":"state-changed","payload":{...}}`. A phone that falls behind
-  skips old States (`Lagged`), which is fine because each one is a full snapshot.
+- **NET-1: the phone is a remote control.**
+  - An axum server (`desktop/src-tauri/src/server.rs`) starts from Tauri's `.setup` on
+    `0.0.0.0:7878` and serves the frontend folder with `ServeDir`. A failed bind logs an
+    error instead of crashing.
+  - A `/ws` WebSocket route gives each connection its own task, which parses JSON such as
+    `{"cmd":"set_sink_volume","index":0,"volume":0.3}` into an internally tagged
+    `ClientCmd` enum and calls the same `Chorus` methods as the Tauri commands. Bad
+    messages are logged and ignored.
+  - The announcer thread sends each new `State` both to the webview (`emit`) and into a
+    `tokio::sync::broadcast` channel. Every connection gets the current State as soon as
+    it connects, then uses `tokio::select!` to wait for the phone's message *and* the next
+    broadcast. A phone that falls behind skips old States (`Lagged`), which is fine
+    because each one is a full snapshot.
+  - `desktop/src/transport.js` exposes `send(cmd, args)` and `onState(fn)`: `invoke` /
+    `listen` inside Tauri, a WebSocket to `ws://<location.host>/ws` in a browser, with a
+    reconnect one second after a drop. The same page runs on desktop and phone.
 - **OS volume polling.** Once a second the engine reads the default device's
   volume and mute; if either differs from State (compared in whole percents, so
   rounding never looks like a change), it updates State and announces it. Volume
@@ -65,12 +61,6 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
   in place. A slider being dragged is never overwritten, and mute buttons send
   `!current.muted` from the latest engine State instead of flipping a local
   variable, so a rejected change no longer looks applied.
-- **NET-1 step 4: the page works in a phone browser.** New `desktop/src/transport.js`
-  exposes `send(cmd, args)` and `onState(fn)`. Inside Tauri they use `invoke` /
-  `listen`; in a plain browser they use a WebSocket to `ws://<location.host>/ws`
-  (no hardcoded IP), reconnect a second after the connection drops, and rely on the
-  server's on-connect State for the first paint. `main.js` only calls `send` and
-  `onState`, so the same page runs on desktop and phone. **NET-1 is complete.**
 - **No rubber-banding while dragging over Wi-Fi.** Phone sends are throttled to one
   message per 50 ms per control, with a trailing send so the final position always
   arrives. Sliders ignore engine updates for 500 ms after the last touch, so late
@@ -87,17 +77,31 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
 - **"Phone" output in the app.** `Router::new` takes an optional audio sender and adds
   the sink as "Phone", with its own volume and mute. `Chorus::launch()` creates the
   channel once and now returns `(Self, Receiver<Event>, Receiver<AudioChunk>)`, so the
-  same pipe survives router rebuilds. Until NET-3, the desktop app only prints the peak
-  level about once a second.
+  same pipe survives router rebuilds.
 - **`Sink::is_hardware()`**, a default trait method. The startup "set the OS volume to
   100%" step skips sinks that return `false`: device names match partially, so "Phone"
   could have matched "Headphones".
 - **First automated test** (`network::tests::volume_is_applied`), and a `network_wav`
   example that records 5 seconds of system audio through a `NetworkSink` to a `.wav`.
+- **NET-3: the phone is a speaker.** A "Tap to listen" button on the phone page plays
+  Chorus audio through the phone, with the "Phone" slider and mute controlling it.
+  - `AudioChunk::to_bytes()` packs a chunk as little-endian bytes: sample rate (u32),
+    channels (u32), then f32 samples. Covered by a unit test.
+  - A forwarder thread sends each packed chunk into a second `broadcast` channel, and a
+    new `/audio` WebSocket route streams it as binary messages to each listening phone.
+  - `desktop/src/player.js` schedules chunks end to end with Web Audio, starting 100 ms
+    late to absorb Wi-Fi jitter and dropping chunks once more than 300 ms are queued.
+  - A "Boost: 1x / 2x / 4x / 8x" button raises quiet music on the phone, with a limiter
+    so loud parts don't crackle. The choice is remembered.
+  - The buttons are hidden in the desktop window and on `localhost`, where Chorus would
+    capture its own playback and echo.
 
 ### Changed
+- **Documentation refresh (2026-12-28).** The architecture map now covers the web
+  server, the phone page, the `Sink` trait and `NetworkSink`; README explains phone
+  use; outdated sections in FEATURES, ROADMAP and THEORY were rewritten.
 - **NET-2 step 1: `Sink` trait.** `Router` now holds `Vec<Box<dyn Sink>>` instead of
-  `Vec<OutputSink>`, so sound card sinks and the coming `NetworkSink` can share one
+  `Vec<OutputSink>`, so sound card sinks and `NetworkSink` share one
   list. `Sink` (`crates/chorus/src/sink.rs`) covers name, volume, mute and `is_dead`;
   `OutputSink` implements it and its `device_name` field is private (use `name()`).
   No behavior change.
@@ -142,13 +146,13 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
 - UI could start empty: if the webview's first `get_state` ran before the initial
   `build()` finished, it got the default (empty) `State`, and nothing repainted it
   because only rebuilds sent an event. The initial build now sends
-  `Event::DevicesChanged` too.
+  an event too.
 - Removed the unused `tauri::Manager` import (compiler warning).
 - Unplugging a mirrored device left a dead card in the UI whose controls did
   nothing. Each `OutputSink` now carries a `dead` flag that its error callback
   raises on `DeviceNotAvailable`; the audio thread's 1 s tick removes flagged
   sinks from the `Router` and `State` (by position, so both lists stay aligned)
-  and sends `DevicesChanged` so the UI repaints. Other sinks keep playing.
+  and sends an event so the UI repaints. Other sinks keep playing.
   Tested with real hardware for both a sink disconnect and a default-device change.
 - Tauri window not appearing — the engine loop ran inline in `launch()` so it
   never returned; moved `build()` + loop into a spawned thread.
@@ -160,7 +164,8 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
 ### Planned
 See `docs/ROADMAP.md` for the full list. Next up:
 - Device-list change detection (new devices; disconnects are done).
-- Smooth the UI repaint (update cards in place instead of a full rebuild).
+- NET-4: WebRTC + Opus for the phone (lower delay, less Wi-Fi traffic).
+- A pairing code for phones, and the phone page in release builds.
 - Start/Stop control and a device picker.
 - Tray icon with a pop-up panel.
 

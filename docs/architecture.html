@@ -112,7 +112,6 @@
   .flow-col.audio h3 { color: var(--audio); }
   .flow-col.control h3 { color: var(--accent); }
   .flow-col.event h3 { color: var(--event); }
-  .flow-col.event { grid-column: 1 / -1; }
   .steps { list-style: none; margin: 0; padding: 0; }
   .steps li {
     position: relative; padding: 9px 0 9px 26px;
@@ -235,7 +234,7 @@
 
 <div class="wrap">
   <h1>Chorus Architecture Map</h1>
-  <p class="lede">Every struct, its fields, and its methods across the five layers of the multi-output audio router. Each card folds open for detail. Three flows run through it: audio down to your devices, control from the UI into the engine, and events back from the engine to the UI.</p>
+  <p class="lede">Every struct, its fields, and its methods across the five layers of the multi-output audio router. Each card folds open for detail. Audio flows down to your devices and out to phones, control flows from the UI into the engine, and events flow back from the engine to every screen.</p>
 
   <div class="legend">
     <span class="item"><span class="dot audio"></span> Audio path — samples flowing to your devices</span>
@@ -245,7 +244,7 @@
   <p class="maint">Source of truth is the code; this page mirrors it. Each card carries its <code>file:line</code> — update the matching card in the same commit that changes a struct.</p>
 
   <!-- ===================== TWO FLOWS ===================== -->
-  <p class="h2">The three flows at a glance</p>
+  <p class="h2">The flows at a glance</p>
   <div class="flows">
     <div class="flow-col audio">
       <h3><span class="dot audio"></span> Audio — one capture → many devices</h3>
@@ -262,8 +261,8 @@
       <h3><span class="dot control"></span> Control — UI request → engine</h3>
       <ol class="steps">
         <li>drag a slider / click mute</li>
-        <li class="key">invoke("set_…") <span class="lbl">JS → Rust</span></li>
-        <li class="key">#[tauri::command] fn</li>
+        <li class="key">send("set_…") <span class="lbl">transport.js picks the route</span></li>
+        <li class="key">window: invoke → #[tauri::command] <span class="lbl">phone: /ws JSON → ClientCmd</span></li>
         <li class="key">Chorus.set_… → tx.send(Command)</li>
         <li class="key">audio thread loop</li>
         <li class="key">Router → sink atomic</li>
@@ -272,12 +271,23 @@
     <div class="flow-col event">
       <h3><span class="dot event"></span> Events — engine announces → UI repaints</h3>
       <ol class="steps">
-        <li>a build() succeeds, or a dead sink is swept <span class="lbl">startup, re-tap, retry, or a device unplugged</span></li>
-        <li class="key">event_tx.send(Event::DevicesChanged) <span class="lbl">plain Rust channel</span></li>
-        <li class="key">bridge thread: for ev in event_rx</li>
-        <li class="key">handle.emit("state-changed", get_state()) <span class="lbl">Rust → JS</span></li>
-        <li class="key">listen("state-changed", …)</li>
-        <li>renderState(payload) repaints</li>
+        <li>something changed <span class="lbl">a command, a build, an unplugged device, or the volume keys</span></li>
+        <li class="key">event_tx.send(Event::StateChanged) <span class="lbl">plain Rust channel</span></li>
+        <li class="key">announcer thread reads a fresh State</li>
+        <li class="key">emit → window · broadcast → every phone</li>
+        <li class="key">onState(fn) <span class="lbl">listen, or the /ws socket</span></li>
+        <li>renderState(state) repaints</li>
+      </ol>
+    </div>
+    <div class="flow-col audio">
+      <h3><span class="dot audio"></span> Phone audio — one more sink, over Wi-Fi</h3>
+      <ol class="steps">
+        <li class="key">ring buffer <span class="lbl">same fan-out as every sink</span></li>
+        <li class="key">NetworkSink pump thread <span class="lbl">every ~20 ms, ×volume / mute</span></li>
+        <li class="key">sync_channel(8) of AudioChunk</li>
+        <li class="key">forwarder thread <span class="lbl">to_bytes() → broadcast</span></li>
+        <li class="key">/audio WebSocket <span class="lbl">one per listening phone</span></li>
+        <li>player.js queues chunks → phone speaker</li>
       </ol>
     </div>
   </div>
@@ -287,53 +297,86 @@
 
   <!-- LAYER 1 -->
   <div class="layer">
-    <div class="layer-head"><span class="idx">1</span><span class="name">Frontend (Webview)</span></div>
-    <p class="layer-path">desktop/src/ — index.html · main.js · styles.css</p>
+    <div class="layer-head"><span class="idx">1</span><span class="name">Frontend (window and phone)</span></div>
+    <p class="layer-path">desktop/src/ — index.html · main.js · transport.js · player.js · styles.css</p>
 
     <details class="card control">
       <summary>
         <div class="name-row"><h4>UI renderer</h4><span class="kind">module · main.js</span></div>
-        <p class="role">Reads the State snapshot and draws the source + sink cards; wires each control to an invoke.</p>
+        <p class="role">Draws the source and sink cards from the State snapshot. The same page runs in the desktop window and in a phone browser.</p>
         <span class="loc">desktop/src/main.js</span>
       </summary>
       <div class="body">
         <div class="sect">
           <div class="sect-label">key functions</div>
-          <div class="method"><div class="sig">renderState(state)</div><div class="desc">builds source controls + one card per sink from the snapshot</div></div>
-          <div class="method"><div class="sig">pct(v)</div><div class="desc">0.0–1.0 → "NN%" label</div></div>
+          <div class="method"><div class="sig">renderState(state)</div><div class="desc">the one function every State goes through; rebuilds the cards only when the list of sink names changes</div></div>
+          <div class="method"><div class="sig">buildSinks(sinks) · updateSinks(sinks)</div><div class="desc">create the cards · fill in current volume, percent and mute in place</div></div>
+          <div class="method"><div class="sig">trackDrag(slider) · setSlider(…)</div><div class="desc">a slider the user touched ignores engine updates for 500 ms, so late echoes can't pull it back</div></div>
         </div>
         <div class="sect">
-          <div class="sect-label">startup (event-driven — no polling)</div>
-          <div class="field"><span class="k">invoke</span><span class="t">"get_state".then(renderState)</span><span class="d">one-time initial paint</span></div>
-          <div class="field"><span class="k">listen</span><span class="t">"state-changed"</span><span class="d">repaint on every engine announcement</span></div>
-        </div>
-        <div class="sect">
-          <div class="sect-label">calls out</div>
-          <div class="field"><span class="k">invoke</span><span class="t">"set_sink_volume" · "set_sink_mute"</span></div>
-          <div class="field"><span class="k">invoke</span><span class="t">"set_source_volume" · "set_source_mute"</span></div>
+          <div class="sect-label">talks through</div>
+          <div class="field"><span class="k">send · onState</span><span class="t">transport.js</span><span class="d">never calls Tauri or the WebSocket directly</span></div>
         </div>
       </div>
     </details>
+
+    <details class="card control">
+      <summary>
+        <div class="name-row"><h4>transport.js</h4><span class="kind">module · send / onState</span></div>
+        <p class="role">Hides how the page reaches the engine, so the rest of the frontend doesn't care where it runs.</p>
+        <span class="loc">desktop/src/transport.js</span>
+      </summary>
+      <div class="body">
+        <div class="sect">
+          <div class="sect-label">desktop window</div>
+          <div class="field"><span class="k">send(cmd, args)</span><span class="t">invoke(cmd, args)</span></div>
+          <div class="field"><span class="k">onState(fn)</span><span class="t">get_state + listen("state-changed")</span></div>
+        </div>
+        <div class="sect">
+          <div class="sect-label">phone browser</div>
+          <div class="field"><span class="k">send(cmd, args)</span><span class="t">JSON over ws://&lt;host&gt;/ws</span><span class="d">at most one message per 50 ms per control, and the last value is always sent</span></div>
+          <div class="field"><span class="k">onState(fn)</span><span class="t">the same socket</span><span class="d">the server sends the current State on connect; reconnects 1 s after a drop</span></div>
+        </div>
+      </div>
+    </details>
+
+    <details class="card audio">
+      <summary>
+        <div class="name-row"><h4>player.js</h4><span class="kind">module · phone speaker</span></div>
+        <p class="role">"Tap to listen" and "Boost". Plays the /audio stream on the phone. Hidden in the desktop window and on localhost, where Chorus would capture its own playback.</p>
+        <span class="loc">desktop/src/player.js</span>
+      </summary>
+      <div class="body">
+        <div class="sect">
+          <div class="sect-label">key functions</div>
+          <div class="method"><div class="sig">playChunk(data)</div><div class="desc">unpack the bytes, split L/R, and schedule the chunk right after the previous one. Starts 100 ms late; drops chunks once more than 300 ms are queued</div></div>
+          <div class="method"><div class="sig">openAudio(sampleRate)</div><div class="desc">build the audio engine at the chunks' own rate: gain (boost) → limiter → trim → speaker. At 1x, chunks skip all three</div></div>
+          <div class="method"><div class="sig">start() · stop()</div><div class="desc">open or close the /audio socket and the audio engine</div></div>
+        </div>
+      </div>
+    </details>
+
   </div>
-  <div class="between"><span>↓ invoke(cmd, args) &nbsp;·&nbsp; ↑ get_state() + listen("state-changed")</span></div>
+  <div class="between"><span>↓ invoke or /ws JSON &nbsp;·&nbsp; ↑ State to every screen, audio to phones</span></div>
 
   <!-- LAYER 2 -->
   <div class="layer">
-    <div class="layer-head"><span class="idx">2</span><span class="name">Tauri bridge</span></div>
-    <p class="layer-path">desktop/src-tauri/src/lib.rs</p>
+    <div class="layer-head"><span class="idx">2</span><span class="name">Tauri bridge and web server</span></div>
+    <p class="layer-path">desktop/src-tauri/src/ — lib.rs · server.rs</p>
 
     <details class="card control">
       <summary>
         <div class="name-row"><h4>run()</h4><span class="kind">commands + setup</span></div>
-        <p class="role">Launches the engine, stores the handle in Tauri's managed state, registers the commands, and bridges engine events out to the UI.</p>
-        <span class="loc">lib.rs:35 · commands lib.rs:11–30</span>
+        <p class="role">Launches the engine, stores the handle in Tauri's managed state, registers the commands, and starts three helpers: the announcer, the audio forwarder and the web server.</p>
+        <span class="loc">lib.rs:36 · commands from lib.rs:12</span>
       </summary>
       <div class="body">
         <div class="sect">
           <div class="sect-label">wiring</div>
-          <div class="field"><span class="k">let (chorus, events)</span><span class="d">launch() returns the handle + an Event receiver</span></div>
+          <div class="field"><span class="k">let (chorus, events_rx, audio_rx)</span><span class="d">launch() returns the handle, an Event receiver and an AudioChunk receiver</span></div>
           <div class="field"><span class="k">.manage(chorus)</span><span class="d">type-keyed registry; injected into commands</span></div>
-          <div class="field"><span class="k">.setup(…)</span><span class="d">spawn the event-bridge thread (below)</span></div>
+          <div class="field"><span class="k">.setup(…)</span><span class="d">spawn the helpers (below)</span></div>
+          <div class="field"><span class="k">state_tx · audio_tx</span><span class="t">broadcast::Sender</span><span class="d">one "radio station" for State, one for audio bytes</span></div>
           <div class="field"><span class="k">generate_handler!</span><span class="d">route invoke names → fns</span></div>
         </div>
         <div class="sect">
@@ -345,14 +388,43 @@
           <div class="method"><div class="sig">get_state(chorus) → State</div><div class="desc">→ chorus.get_state(), serialized to JS</div></div>
         </div>
         <div class="sect">
-          <div class="sect-label">event bridge (inside .setup)</div>
-          <div class="method"><div class="sig">thread: for _ev in events { handle.emit("state-changed", chorus_events.get_state()) }</div><div class="desc">the announcer — the one place allowed to touch Tauri; turns each Rust Event into an emit to JS. Uses its own clone of the handle (<code>chorus_events</code>) because the original was moved into <code>.manage()</code>.</div></div>
+          <div class="sect-label">helpers (inside .setup)</div>
+          <div class="method"><div class="sig">announcer thread</div><div class="desc">for each Event: read a fresh State, <code>emit("state-changed")</code> to the window, and send it to <code>state_tx</code> for phones. Uses its own clone of the handle, because the original was moved into <code>.manage()</code>.</div></div>
+          <div class="method"><div class="sig">forwarder thread</div><div class="desc">for each AudioChunk: <code>to_bytes()</code> once, then send to <code>audio_tx</code>. With nobody listening the send fails, which is fine.</div></div>
+          <div class="method"><div class="sig">run_server(chorus, state_tx, audio_tx)</div><div class="desc">spawned on Tauri's async runtime</div></div>
         </div>
         <p class="tip"><b>tauri::State&lt;'_, Chorus&gt;</b> is dependency injection: Tauri looks up the one managed <code>Chorus</code> by type and hands it to each command. The parameter is named <code>chorus</code> (not <code>state</code>) because it <i>is</i> the handle, not the <code>State</code> whiteboard; method calls reach <code>Chorus</code> through Deref.</p>
       </div>
     </details>
+
+    <details class="card both">
+      <summary>
+        <div class="name-row"><h4>server.rs</h4><span class="kind">axum web server · port 7878</span></div>
+        <p class="role">Serves the page to phones and keeps two WebSockets open per listening phone. No login yet, so anyone on the network can use it.</p>
+        <span class="loc">run_server server.rs:35 · handle_socket server.rs:92 · handle_audio server.rs:141</span>
+      </summary>
+      <div class="body">
+        <div class="sect">
+          <div class="sect-label">routes</div>
+          <div class="field"><span class="k">/ws</span><span class="t">ws_handler → handle_socket</span></div>
+          <div class="field"><span class="k">/audio</span><span class="t">audio_handler → handle_audio</span></div>
+          <div class="field"><span class="k">everything else</span><span class="t">ServeDir(desktop/src)</span><span class="d">the page itself</span></div>
+        </div>
+        <div class="sect">
+          <div class="sect-label">types</div>
+          <div class="field"><span class="k">AppState</span><span class="t">{ chorus, state_tx, audio_tx }</span><span class="d">cloned into each handler</span></div>
+          <div class="field"><span class="k">ClientCmd</span><span class="t">enum, tagged by "cmd"</span><span class="d">set_sink_volume · set_sink_mute · set_source_volume · set_source_mute</span></div>
+        </div>
+        <div class="sect">
+          <div class="sect-label">tasks (one per connection)</div>
+          <div class="method"><div class="sig">handle_socket</div><div class="desc">send the current State, then <code>select!</code> between the phone's next command and the next State broadcast. <code>Lagged</code> is skipped: every State is a full snapshot.</div></div>
+          <div class="method"><div class="sig">handle_audio</div><div class="desc">forward audio bytes as binary messages; also watches the socket, to notice when the phone leaves.</div></div>
+        </div>
+      </div>
+    </details>
+
   </div>
-  <div class="between"><span>↓ chorus.set_…() &nbsp;·&nbsp; ↑ Event receiver drives emit("state-changed")</span></div>
+  <div class="between"><span>↓ chorus.set_…() &nbsp;·&nbsp; ↑ Event and AudioChunk receivers</span></div>
 
   <!-- LAYER 3 -->
   <div class="layer">
@@ -362,8 +434,8 @@
     <details class="card control">
       <summary>
         <div class="name-row"><h4>Chorus</h4><span class="kind">struct · the handle</span></div>
-        <p class="role">The only thing the UI holds. Send + Sync + Clone, so it can be shared freely (Tauri and the event-bridge thread each hold one) — the !Send Router never crosses this line.</p>
-        <span class="loc">app.rs:52</span>
+        <p class="role">The only thing the UI holds. Send + Sync + Clone, so it can be shared freely (Tauri, the announcer thread and the web server each hold one) — the !Send Router never crosses this line.</p>
+        <span class="loc">app.rs:53</span>
       </summary>
       <div class="body">
         <div class="sect">
@@ -373,7 +445,7 @@
         </div>
         <div class="sect">
           <div class="sect-label">methods</div>
-          <div class="method"><div class="sig">launch() → (Self, Receiver&lt;Event&gt;)</div><div class="desc">spawn audio thread, run build() inside it; return the handle + the Event receiver for the bridge. Returns immediately; the build happens in the background.</div></div>
+          <div class="method"><div class="sig">launch() → (Self, Receiver&lt;Event&gt;, Receiver&lt;AudioChunk&gt;)</div><div class="desc">spawn audio thread, run build() inside it; return the handle plus the receivers for events and phone audio. Returns immediately; the build happens in the background. The audio channel is created here, once, so it survives router rebuilds.</div></div>
           <div class="method"><div class="sig">get_state() → State</div><div class="desc">lock + clone the whiteboard</div></div>
           <div class="method"><div class="sig">set_sink_volume · set_sink_mute</div><div class="desc">tx.send(Command::…)</div></div>
           <div class="method"><div class="sig">set_source_volume · set_source_mute</div><div class="desc">tx.send(Command::…)</div></div>
@@ -384,13 +456,13 @@
     <details class="card control">
       <summary>
         <div class="name-row"><h4>build() &amp; the loop</h4><span class="kind">fn + thread</span></div>
-        <p class="role">build() assembles the Router and seeds the whiteboard, or reports why it couldn't. The spawned loop holds an <code>Option&lt;Router&gt;</code>, applies Commands, and rebuilds/retries on a 1 s tick.</p>
-        <span class="loc">build app.rs:57 · thread app.rs:135 · loop app.rs:148</span>
+        <p class="role">build() assembles the Router and seeds the whiteboard, or reports why it couldn't. The spawned loop holds an <code>Option&lt;Router&gt;</code>, applies Commands, and runs its maintenance checks once a second.</p>
+        <span class="loc">build app.rs:58 · thread app.rs:145 · loop app.rs:160</span>
       </summary>
       <div class="body">
         <div class="sect">
-          <div class="sect-label">build() → Result&lt;(Router, String), Box&lt;dyn Error&gt;&gt;</div>
-          <p class="tip">pick default output as source · enumerate sinks · filter self + "Hands-Free" · capacity = rate·ch/10 · build Router · max sink OS vol · <b>seed State</b></p>
+          <div class="sect-label">build(state, network) → Result&lt;(Router, String), Box&lt;dyn Error&gt;&gt;</div>
+          <p class="tip">pick default output as source · enumerate sinks · filter self + "Hands-Free" · capacity = rate·ch/10 · build Router (with the phone's audio sender) · set hardware sinks' OS volume to 100% · <b>seed State</b></p>
           <p class="tip">Every fallible step uses <code>?</code> (the <code>Option</code> device lookup goes through <code>.ok_or(…)</code> first); <code>?</code> boxes each error via <code>From</code>. State is seeded <b>last</b>, so a failed build never leaves the whiteboard half-written.</p>
         </div>
         <div class="sect">
@@ -400,14 +472,17 @@
         </div>
         <div class="sect">
           <div class="sect-label">startup</div>
-          <div class="method"><div class="sig">match build()</div><div class="desc">Ok → <code>Some(router)</code> + <code>event_tx.send(DevicesChanged)</code> (so a UI that already read an empty State repaints) · Err → log, start with <code>None</code></div></div>
+          <div class="method"><div class="sig">match build()</div><div class="desc">Ok → <code>Some(router)</code> + <code>event_tx.send(StateChanged)</code> (so a UI that already read an empty State repaints) · Err → log, start with <code>None</code></div></div>
         </div>
         <div class="sect">
-          <div class="sect-label">recv_timeout(1s) loop</div>
-          <div class="method"><div class="sig">Ok(Command)</div><div class="desc"><code>if let Some(r) = &amp;router</code> → apply + update the matching State field (borrowed, not moved, so the router survives the iteration)</div></div>
-          <div class="method"><div class="sig">Err(Timeout) ① sweep</div><div class="desc"><code>router.remove_dead_sink()</code> → positions removed; drop the same positions from <code>State.sinks</code> (lists stay aligned) and send DevicesChanged. No rebuild; other sinks keep playing.</div></div>
-          <div class="method"><div class="sig">Err(Timeout) ② rebuild check</div><div class="desc">needs a build if <code>router.is_none()</code> or the default device ≠ <code>source_name</code>. Ok → swap in the new router, send DevicesChanged. Err → keep the current router; <code>source_name</code> is unchanged, so the next tick retries automatically.</div></div>
+          <div class="sect-label">loop: recv_timeout(1s), then the tick</div>
+          <div class="method"><div class="sig">Ok(Command)</div><div class="desc"><code>if let Some(r) = &amp;router</code> → apply it, update the matching State field, release the lock, then send StateChanged</div></div>
+          <div class="method"><div class="sig">Err(Timeout)</div><div class="desc">nothing to do; fall through to the tick</div></div>
           <div class="method"><div class="sig">Err(Disconnected)</div><div class="desc">handle dropped → break the loop</div></div>
+          <div class="method"><div class="sig">tick: last_tick.elapsed() ≥ 1 s</div><div class="desc">checked after every lap, so a stream of slider commands can't postpone it</div></div>
+          <div class="method"><div class="sig">tick ① sweep</div><div class="desc"><code>router.remove_dead_sink()</code> → drop the same positions from <code>State.sinks</code> (lists stay aligned) and announce. Other sinks keep playing.</div></div>
+          <div class="method"><div class="sig">tick ② rebuild check</div><div class="desc">needed if <code>router.is_none()</code> or the default device ≠ <code>source_name</code>. On failure the current router stays and the next tick retries.</div></div>
+          <div class="method"><div class="sig">tick ③ OS volume</div><div class="desc">read the default device's volume and mute; if they differ from State (in whole percents), update it and announce</div></div>
         </div>
       </div>
     </details>
@@ -416,7 +491,7 @@
       <summary>
         <div class="name-row"><h4>State</h4><span class="kind">struct · snapshot (Serialize)</span></div>
         <p class="role">The "whiteboard" — a plain, UI-facing mirror of the engine. Written by the thread, read by the UI.</p>
-        <span class="loc">app.rs:27</span>
+        <span class="loc">app.rs:28</span>
       </summary>
       <div class="body">
         <div class="sect">
@@ -435,7 +510,7 @@
       <summary>
         <div class="name-row"><h4>Command</h4><span class="kind">enum · the vocabulary</span></div>
         <p class="role">Every request the UI can make, as a message carried down the channel.</p>
-        <span class="loc">app.rs:39</span>
+        <span class="loc">app.rs:40</span>
       </summary>
       <div class="body">
         <div class="sect">
@@ -451,13 +526,13 @@
     <details class="card event">
       <summary>
         <div class="name-row"><h4>Event</h4><span class="kind">enum · engine announcements</span></div>
-        <p class="role">The engine's outbound vocabulary — plain Rust, no Tauri. Sent up the event channel; the bridge turns it into an emit.</p>
-        <span class="loc">app.rs:47</span>
+        <p class="role">The engine's outbound vocabulary — plain Rust, no Tauri. Sent up the event channel; the announcer turns it into an emit and a broadcast.</p>
+        <span class="loc">app.rs:48</span>
       </summary>
       <div class="body">
         <div class="sect">
           <div class="sect-label">variants</div>
-          <div class="field"><span class="k">DevicesChanged</span><span class="d">a build succeeded (startup, re-tap, or retry) or a disconnected sink was removed; the UI should repaint from a fresh State</span></div>
+          <div class="field"><span class="k">StateChanged</span><span class="d">anything in State changed: a command was applied, a build succeeded, a dead sink was removed, or the OS volume moved. Carries no data; readers fetch a fresh State.</span></div>
         </div>
       </div>
     </details>
@@ -466,7 +541,7 @@
       <summary>
         <div class="name-row"><h4>SinkState · DeviceInfo</h4><span class="kind">structs · snapshot rows</span></div>
         <p class="role">The per-row shapes inside State's vectors.</p>
-        <span class="loc">app.rs:20 · app.rs:14</span>
+        <span class="loc">app.rs:21 · app.rs:15</span>
       </summary>
       <div class="body">
         <div class="sect">
@@ -483,34 +558,34 @@
       </div>
     </details>
 
-    <p class="tip"><b>Why this layer exists:</b> a cpal <code>Stream</code> is <b>!Send</b> on Windows, so the Router can't be shared across threads. It's locked inside the spawned audio thread; the outside world touches it only through <code>tx</code> (requests in) and <code>state</code> (snapshot out).</p>
+    <p class="tip"><b>Why this layer exists:</b> a cpal <code>Stream</code> is <b>!Send</b> on Windows, so the Router can't be shared across threads. It's locked inside the spawned audio thread; the outside world touches it only through <code>tx</code> (requests in), <code>state</code> (snapshot out) and the event and audio channels.</p>
   </div>
   <div class="between"><span>↓ router.set_…() &nbsp;·&nbsp; the audio path lives entirely below here</span></div>
 
   <!-- LAYER 4 -->
   <div class="layer">
     <div class="layer-head"><span class="idx">4</span><span class="name">Audio engine</span></div>
-    <p class="layer-path">crates/chorus/src/ — router.rs · source.rs · output.rs · (pure, zero UI deps)</p>
+    <p class="layer-path">crates/chorus/src/ — router.rs · source.rs · sink.rs · output.rs · network.rs · (pure, zero UI deps)</p>
 
     <details class="card both">
       <summary>
         <div class="name-row"><h4>Router</h4><span class="kind">struct · the conductor</span></div>
         <p class="role">Ties one source to N sinks; the single object that owns the running audio.</p>
-        <span class="loc">router.rs:7</span>
+        <span class="loc">router.rs:11</span>
       </summary>
       <div class="body">
         <div class="sect">
           <div class="sect-label">fields</div>
           <div class="field"><span class="k">_source</span><span class="t">CaptureSource</span><span class="d">the one capture</span></div>
-          <div class="field"><span class="k">sinks</span><span class="t">Vec&lt;OutputSink&gt;</span><span class="d">all mirrored devices</span></div>
+          <div class="field"><span class="k">sinks</span><span class="t">Vec&lt;Box&lt;dyn Sink&gt;&gt;</span><span class="d">sound card sinks, then "Phone"</span></div>
         </div>
         <div class="sect">
           <div class="sect-label">methods</div>
-          <div class="method"><div class="sig">new(src_dev, src_cfg, sink_specs: Vec&lt;(Device, f32)&gt;, capacity) → Result&lt;Router&gt;</div><div class="desc">build each OutputSink — a sink that fails returns <code>Err</code> and is skipped with a log line, the rest keep going — collect producers, then build CaptureSource (its error propagates with <code>?</code>)</div></div>
-          <div class="method"><div class="sig">set_sink_volume(index, v) · set_sink_mute(index, muted)</div><div class="desc">forward to sinks[index] (bounds-checked)</div></div>
+          <div class="method"><div class="sig">new(src_dev, src_cfg, sink_specs: Vec&lt;(Device, f32)&gt;, capacity, network: Option&lt;SyncSender&lt;AudioChunk&gt;&gt;) → Result&lt;Router&gt;</div><div class="desc">build each OutputSink — a sink that fails returns <code>Err</code> and is skipped with a log line, the rest keep going — add a NetworkSink if <code>network</code> is given, collect producers, then build CaptureSource (its error propagates with <code>?</code>)</div></div>
+          <div class="method"><div class="sig">set_sink_volume(index, v) · set_sink_mute(index, muted)</div><div class="desc">forward to sinks[index] (bounds-checked; volume clamped to 0.0–1.0)</div></div>
           <div class="method"><div class="sig">remove_dead_sink(&amp;mut self) → Vec&lt;positions&gt;</div><div class="desc"><code>sinks.retain(…)</code> drops every sink whose <code>dead</code> flag is set (dropping closes its stream) and returns the original positions removed, so the caller can trim <code>State.sinks</code> identically. Positions, not names: identical devices can share a name.</div></div>
           <div class="method"><div class="sig">set_source_volume(v) · set_source_mute(m) → Result</div><div class="desc">move the real OS endpoint via volumecontrol (out-of-path)</div></div>
-          <div class="method"><div class="sig">sinks() → &amp;[OutputSink] · sink_counts() → usize</div><div class="desc">read-only views for build() / UI</div></div>
+          <div class="method"><div class="sig">sinks() → &amp;[Box&lt;dyn Sink&gt;] · sink_counts() → usize</div><div class="desc">read-only views for build() / UI</div></div>
         </div>
       </div>
     </details>
@@ -533,11 +608,26 @@
       </div>
     </details>
 
+    <details class="card both">
+      <summary>
+        <div class="name-row"><h4>Sink</h4><span class="kind">trait · what every output can do</span></div>
+        <p class="role">The common plug. Lets Router keep sound cards and the phone in one list without knowing which is which. Audio never goes through it, only control calls do.</p>
+        <span class="loc">sink.rs:1</span>
+      </summary>
+      <div class="body">
+        <div class="sect">
+          <div class="sect-label">methods</div>
+          <div class="method"><div class="sig">name() · set_volume(v) · get_volume() · set_mute(m) · is_dead()</div><div class="desc">all take <code>&amp;self</code>: the values behind them are atomics</div></div>
+          <div class="method"><div class="sig">is_hardware() → bool</div><div class="desc">default <code>true</code>; NetworkSink says <code>false</code>, so build() skips its OS volume. Names match partially, and "Phone" is inside "Headphones".</div></div>
+        </div>
+      </div>
+    </details>
+
     <details class="card audio">
       <summary>
         <div class="name-row"><h4>OutputSink</h4><span class="kind">struct · per-device playback</span></div>
         <p class="role">One per mirrored device. Pulls from its ring buffer, applies software volume/mute in the callback.</p>
-        <span class="loc">output.rs:7</span>
+        <span class="loc">output.rs:10</span>
       </summary>
       <div class="body">
         <div class="sect">
@@ -551,13 +641,55 @@
         <div class="sect">
           <div class="sect-label">methods</div>
           <div class="method"><div class="sig">new(device, config, capacity, initial_volume) → Result&lt;(OutputSink, HeapProd&lt;f32&gt;)&gt;</div><div class="desc">split the ring; callback: pop_slice → ×vol (0 if muted) → zero-fill underrun. Returns the sink and its producer; a failed stream build returns <code>Err</code> via <code>?</code> so Router can skip this device.</div></div>
-          <div class="method"><div class="sig">set_volume(v) · get_volume() · set_mute(m)</div><div class="desc">store/load the atomics the callback reads</div></div>
+          <div class="method"><div class="sig">impl Sink: name · set_volume · get_volume · set_mute</div><div class="desc">store/load the atomics the callback reads</div></div>
           <div class="method"><div class="sig">is_dead() → bool</div><div class="desc">load the <code>dead</code> flag. The callback only raises it; cleanup happens on the audio thread, never inside the callback.</div></div>
         </div>
       </div>
     </details>
 
-    <p class="tip"><b>Ring buffer (ringbuf, SPSC):</b> <code>HeapRb::&lt;f32&gt;::new(capacity).split()</code> → <code>(HeapProd, HeapCons)</code>. The producer lives in the capture callback, the consumer in the output callback — a lock-free pipe between two unsynced clocks. Capacity ≈ 100 ms.</p>
+    <details class="card audio">
+      <summary>
+        <div class="name-row"><h4>NetworkSink</h4><span class="kind">struct · an output with no sound card</span></div>
+        <p class="role">Shows up as "Phone". No hardware asks for samples, so its own pump thread empties the ring buffer.</p>
+        <span class="loc">network.rs:24</span>
+      </summary>
+      <div class="body">
+        <div class="sect">
+          <div class="sect-label">fields</div>
+          <div class="field"><span class="k">name</span><span class="t">String</span></div>
+          <div class="field"><span class="k">volume · muted · dead</span><span class="t">atomics</span><span class="d">same roles as in OutputSink</span></div>
+          <div class="field"><span class="k">stop</span><span class="t">Arc&lt;AtomicBool&gt;</span><span class="d">tells the pump to finish</span></div>
+          <div class="field"><span class="k">pump</span><span class="t">Option&lt;JoinHandle&lt;()&gt;&gt;</span><span class="d">an Option so Drop can take() it and join</span></div>
+        </div>
+        <div class="sect">
+          <div class="sect-label">methods</div>
+          <div class="method"><div class="sig">new(name, sample_rate, channels, capacity, initial_volume, tx) → (NetworkSink, HeapProd&lt;f32&gt;)</div><div class="desc">spawn the pump: every ~20 ms, pop → ×volume → <code>try_send</code> an AudioChunk. Full channel → drop the chunk; closed channel → raise <code>dead</code> and stop.</div></div>
+          <div class="method"><div class="sig">Drop</div><div class="desc">set <code>stop</code>, then join, so router rebuilds never leave old pumps running</div></div>
+        </div>
+      </div>
+    </details>
+
+    <details class="card audio">
+      <summary>
+        <div class="name-row"><h4>AudioChunk</h4><span class="kind">struct · one package of audio</span></div>
+        <p class="role">About 20 ms of samples plus the format they're in, because a new default device may use another one.</p>
+        <span class="loc">network.rs:18</span>
+      </summary>
+      <div class="body">
+        <div class="sect">
+          <div class="sect-label">fields</div>
+          <div class="field"><span class="k">sample_rate</span><span class="t">u32</span></div>
+          <div class="field"><span class="k">channels</span><span class="t">u16</span></div>
+          <div class="field"><span class="k">samples</span><span class="t">Vec&lt;f32&gt;</span><span class="d">interleaved: L R L R…</span></div>
+        </div>
+        <div class="sect">
+          <div class="sect-label">method</div>
+          <div class="method"><div class="sig">to_bytes() → Vec&lt;u8&gt;</div><div class="desc">little-endian: sample_rate (u32), channels (u32), then the f32 samples. player.js reads the same layout.</div></div>
+        </div>
+      </div>
+    </details>
+
+    <p class="tip"><b>Ring buffer (ringbuf, SPSC):</b> <code>HeapRb::&lt;f32&gt;::new(capacity).split()</code> → <code>(HeapProd, HeapCons)</code>. The producer lives in the capture callback, the consumer in the output callback (or the phone's pump thread) — a lock-free pipe between two unsynced clocks. Capacity ≈ 100 ms.</p>
   </div>
   <div class="between"><span>↕ cpal streams talk to the OS</span></div>
 
@@ -587,7 +719,7 @@
         <div class="name-row"><h4>volumecontrol</h4><span class="kind">endpoint volume</span></div>
         <p class="role">AudioDevice::from_default() / from_name() — moves the real Windows slider for the source (out-of-path, can fail).</p>
       </summary>
-      <div class="body"><div class="sect"><p class="tip">Also used to max each sink's OS endpoint at startup, so our software gain is the only sink attenuator.</p></div></div>
+      <div class="body"><div class="sect"><p class="tip">Also used to set each hardware sink's OS endpoint to 100% at startup, so our software gain is the only sink attenuator, and to notice volume-key changes once a second.</p></div></div>
     </details>
   </div>
 
@@ -596,8 +728,8 @@
     <ol>
       <li>The <b>code is the source of truth</b>; this page mirrors it. Edit it in the same commit that changes a struct.</li>
       <li>Add/remove a <b>field or method</b> → update that struct's card and its <code>file:line</code> anchor.</li>
-      <li>Add a <b>Command</b> or <b>#[tauri::command]</b> → add a row in the Command card and the Tauri bridge card.</li>
-      <li>New data flow (e.g. the <b>events rung</b>: Rust → JS <code>emit</code>/<code>listen</code>) → add a column to the flows and a connector.</li>
+      <li>Add a <b>Command</b> or <b>#[tauri::command]</b> → add a row in the Command card and the Tauri bridge card, and a <code>ClientCmd</code> variant for phones.</li>
+      <li>New data flow (like phone audio) → add a column to the flows and a connector.</li>
       <li>Lives at <code>docs/architecture.html</code> — open in any browser, no build step.</li>
     </ol>
   </footer>

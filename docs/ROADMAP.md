@@ -5,7 +5,7 @@ Where the project is and where it's going. Shipped work is tracked in
 quick checklist of every feature and its status, open `FEATURES.md`. The concepts
 behind it all are explained in `THEORY.md`.
 
-_Last updated: 2026-12-12_
+_Last updated: 2026-12-28_
 
 **Reference app:** Elgato Sound Capture (discontinued, Windows-only). Its Advanced
 tab ("send all PC audio to several outputs") is what Chorus already does, except
@@ -30,14 +30,23 @@ Track V).
 - **Disconnect detection:** an unplugged sink raises a `dead` flag from its error
   callback; the 1 s tick removes it from `Router` and `State` and the UI repaints.
   The other sinks keep playing.
+- **Maintenance tick on an `Instant` timer:** the once-a-second checks run even while a
+  stream of commands (a slider drag, a chatty phone) keeps the engine busy.
+- **OS volume polling:** the tick re-reads the default device's volume and mute, so
+  volume keys show up in Chorus within about a second.
+- **Smooth repaint:** cards update in place, and a slider the user just touched ignores
+  engine updates for 500 ms.
+- **`Sink` trait:** `Router` holds `Vec<Box<dyn Sink>>`, so sound card and network sinks
+  share one list.
+- **NET-1 to NET-3:** the phone is a remote control and a speaker (see NET below).
 
 ## Recommended order
 
 Chosen by the user on 2026-12-12. The checklist with status for every item is
 `FEATURES.md`.
 
-1. **NET** (phone over LAN), starting with NET-1 (phone as a remote). NET-2
-   introduces the sink abstraction that Track C also needs.
+1. **NET** (phone over LAN). NET-1, NET-2 and NET-3 are done; **NET-4 is next**. The
+   `Sink` trait from NET-2 is the pattern for Track C's `AudioSource` trait.
 2. **Track C** (per-app routing).
 3. **Track A** (app & UI), starting with the setup screen.
 4. Then Track B (audio quality), settings, Track V, Track D. Pull an item forward
@@ -63,35 +72,28 @@ Chosen by the user on 2026-12-12. The checklist with status for every item is
   Fix: call that property directly through `coreaudio-sys` (already in the tree via
   cpal), or fall back to per-channel elements. Also affects OS-volume polling on Mac.
   Also: detect "no software volume" at build time, put a flag in State, and grey out
-  the source slider (some HDMI/USB devices have none at all). **Decided 2026-12-25:**
-  do this as a mini-project (FFI + `unsafe`) right after NET-1 step 3. **Postponed
-  2026-12-26:** NET-1 step 4 went first; this is still open.
+  the source slider (some HDMI/USB devices have none at all). This is a
+  mini-project (FFI + `unsafe`), postponed on 2026-12-26 in favor of NET and still open.
 - **macOS capture permission.** Loopback needs "System Audio Recording Only"
   permission; without it the tap silently delivers zeros. For a bundled app, add
   `NSAudioCaptureUsageDescription` to the Tauri `Info.plist`. Consider a startup
   self-check that warns in the UI when the captured signal stays exactly zero.
-- **Tick starvation.** The engine loop runs its once-a-second checks (dead-sink sweep,
-  default-device check) only when `recv_timeout` times out, so a steady stream of
-  commands (a slider drag, a chatty phone) postpones them indefinitely. Fix: track the
-  last tick with `Instant` and run the checks whenever ≥ 1 s has passed, after any
-  message. **Done 2026-12-26** (NET-1 step 3).
-- **Outside changes: poll now, notifications later.** Chorus reads the OS volume and
-  mute only in `build()`, so volume keys and Control Center changes go unnoticed. v1:
-  re-read them in the tick and send an `Event` only if they differ from State (compare
-  as whole percents, since the OS stores 0–100). Later: subscribe to OS notifications
-  (Core Audio property listeners on macOS; `IAudioEndpointVolumeCallback` and
+- **OS notifications instead of polling.** Chorus notices outside changes (volume keys,
+  default device) by checking once a second. Later: subscribe to OS notifications (Core
+  Audio property listeners on macOS; `IAudioEndpointVolumeCallback` and
   `IMMNotificationClient` on Windows) and forward them into the engine's channel, for
   instant updates of volume, default device, and the device list. Rule of thumb:
   changes Chorus makes itself are announced immediately as events; the tick is only a
   detector for changes made elsewhere.
+- **Quiet capture during calls.** Windows (Communications → "reduce the volume of other
+  sounds") and Discord (Attenuation) can turn other apps down before Chorus captures
+  them, so every output gets quiet music. Likely seen on 2026-12-28. Idea: show a capture
+  level meter (A-5) so a quiet source is visible.
 - **Volume ramping.** Gain jumps to the new value in one callback, which can click
   ("zipper noise"). Step the gain toward the target over a few samples.
 
 ## Track A — Tauri app
 
-- **Smooth the UI repaint.** `renderState` wipes and rebuilds every card
-  (`sinksEl.innerHTML = ""`), so an event causes a visible flash and resets a slider
-  mid-drag. Update cards in place: diff the new `State` against what's drawn.
 - **Setup screen (next feature).** Decided 2026-12-12: the user chooses which devices
   to mirror, Elgato-style; newly plugged devices are *offered*, never auto-mirrored.
   - **Case 1 — launch:** Chorus opens on a list of output devices (the default is
@@ -101,7 +103,7 @@ Chosen by the user on 2026-12-12. The checklist with status for every item is
     already ticked. Change the ticks → **Start/Apply** → the router is rebuilt with the
     new set → back to the control view.
   - **New-device detection:** the 1 s tick compares the full device list with
-    `State.devices`; on change it updates the list and sends `DevicesChanged`, so the
+    `State.devices`; on change it updates the list and sends `StateChanged`, so the
     setup screen shows new devices live (unticked).
   - **Engine pieces:** `launch()` no longer builds immediately; the thread holds a
     `selected` set of device names; `Command::Start { sinks }` (and later
@@ -196,15 +198,30 @@ per-app capture plus the PAR-3 mixer.
 
 ## NET — Phone over LAN
 
-- **NET-1 ✅ (2026-12-26):** phone as a remote: serve the web UI plus a WebSocket
-  command/event channel over the LAN (reuses the existing bridge).
-  Follow-ups: a pairing code or token (no auth today), a QR code in the desktop
-  window (the visitable URL is printed since 2026-12-26), serve embedded
-  frontend files in release builds, and a phone-friendly layout.
-- **NET-2:** ✅ done (2026-12-27) `NetworkSink` — a sink backed by a network pipe.
-- **NET-3:** transport: WebSocket carrying PCM or Opus to a browser player.
-- **Gotchas:** Wi-Fi jitter on top of clock drift, browser autoplay rules, iOS
-  Safari stopping audio when the screen locks, bandwidth (raw PCM vs Opus).
+- **NET-1 ✅ (2026-12-26): phone as a remote.** An axum server serves the web UI plus a
+  `/ws` WebSocket for commands and live State.
+- **NET-2 ✅ (2026-12-27): `NetworkSink`.** A sink backed by a pump thread and a bounded
+  channel. It always exists, because the capture callback's list of outputs is fixed when
+  the router is built, and its channel outlives router rebuilds.
+- **NET-3 ✅ (2026-12-28): phone as a speaker.** Raw PCM over an `/audio` WebSocket into a
+  Web Audio player with a 100 ms cushion.
+- **NET-4 (next): WebRTC + Opus.** Built for low delay, and Opus needs a small fraction of
+  raw PCM's bandwidth. Signaling (exchanging the connection details) can reuse `/ws`. To
+  check first: whether a receive-only connection works from a page served over plain
+  `http`.
+- **NET-5: tight sync with local speakers.** Timestamped frames, a shared clock, and
+  scheduling to a target delay; reuses RES-2 drift correction. The hardest item here.
+- **NET-6: several phones.** Each with its own sink and volume (today they all share the
+  one "Phone" sink), joining by QR code.
+- **Follow-ups for what's shipped:**
+  - **A pairing code or token.** Nothing checks who connects, so anyone on the network can
+    control Chorus and, through `/audio`, listen to the PC.
+  - Serve embedded frontend files, so the phone page works in release builds.
+  - A phone-friendly layout, and a QR code for the address in the desktop window.
+  - Tune the delay (`LEAD` in `player.js`).
+- **Gotchas:** Wi-Fi jitter on top of clock drift, browser autoplay rules, iOS Safari
+  stopping audio when the screen locks, and AudioWorklet being unavailable over plain
+  `http`.
 
 ## Track D — Wishlist
 

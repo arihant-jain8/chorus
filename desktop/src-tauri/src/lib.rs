@@ -34,7 +34,7 @@ fn get_state(chorus: tauri::State<'_, Chorus>) -> State {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let (chorus, events, audio) = Chorus::launch(); // 1) state the engine, get handle
+    let (chorus, events_rx, audio_rx) = Chorus::launch(); // 1) state the engine, get handle
     let chorus_events = chorus.clone(); // clone for the announcer thread
     let chorus_server = chorus.clone(); // clone for the web server
 
@@ -42,15 +42,18 @@ pub fn run() {
     // needed by both announcer(to send) and server(to let phones subscribe)
     let state_tx_announcer = state_tx.clone();
 
+    let (audio_tx, _) = tokio::sync::broadcast::channel::<axum::body::Bytes>(16);
+    let audio_tx_forwarder = audio_tx.clone();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(chorus) // hand the handle to Tauri
         .setup(move |app| {
             let handle = app.handle().clone();
 
-            // ANNOUNCER thread
+            // ANNOUNCER THREAD
             std::thread::spawn(move || {
-                for _ev in events {
+                for _ev in events_rx {
                     let state = chorus_events.get_state();
                     let _ = handle.emit("state-changed", &state);
                     let _ = state_tx_announcer.send(state); // hands it to the radio station for phones
@@ -58,16 +61,23 @@ pub fn run() {
             });
 
             // PRETEND PHONE: prints the loudest sample about once a second
+            // std::thread::spawn(move || {
+            //     for (i, chunk) in audio.into_iter().enumerate() {
+            //         if i % 50 == 0 {
+            //             let peak = chunk.samples.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+            //             println!("phone peak: {peak:.3}");
+            //         }
+            //     }
+            // });
+
+            // FORWARDER thread: engine audio -> bytes -> every listening phone
             std::thread::spawn(move || {
-                for (i, chunk) in audio.into_iter().enumerate() {
-                    if i % 50 == 0 {
-                        let peak = chunk.samples.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
-                        println!("phone peak: {peak:.3}");
-                    }
+                for chunk in audio_rx {
+                    let _ = audio_tx_forwarder.send(chunk.to_bytes().into());
                 }
             });
 
-            tauri::async_runtime::spawn(server::run_server(chorus_server, state_tx));
+            tauri::async_runtime::spawn(server::run_server(chorus_server, state_tx, audio_tx));
 
             Ok(())
         })

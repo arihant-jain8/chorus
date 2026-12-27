@@ -1,4 +1,5 @@
 import { send, onState } from "./transport.js";
+import "./player.js";
 
 function pct(v) {
   return Math.round(v * 100) + "%";

@@ -139,6 +139,22 @@ impl Drop for NetworkSink {
     }
 }
 
+impl AudioChunk {
+    /// Layout: sample_rate(u32), channels (u32), then f32 samples, all little-endian
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + self.samples.len() * 4);
+
+        out.extend_from_slice(&self.sample_rate.to_le_bytes()); // bytes 0-3
+        out.extend_from_slice(&(self.channels as u32).to_le_bytes()); // bytes 4 - 7
+
+        for s in &self.samples {
+            out.extend_from_slice(&s.to_le_bytes());
+        }
+
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,5 +174,21 @@ mod tests {
         assert_eq!(chunk.sample_rate, 48000);
         assert_eq!(chunk.channels, 2);
         assert_eq!(chunk.samples, &[0.5, -0.25, 0.125, 0.0]);
+    }
+
+    #[test]
+    fn chunk_to_bytes() {
+        let chunk = AudioChunk {
+            sample_rate: 48000,
+            channels: 2,
+            samples: vec![0.5, -0.25],
+        };
+        let bytes = chunk.to_bytes();
+
+        assert_eq!(bytes.len(), 16); // 8 header bytes + 2 samples × 4
+        assert_eq!(bytes[0..4], 48000_u32.to_le_bytes());
+        assert_eq!(bytes[4..8], 2_u32.to_le_bytes());
+        assert_eq!(bytes[8..12], 0.5_f32.to_le_bytes());
+        assert_eq!(bytes[12..16], (-0.25_f32).to_le_bytes());
     }
 }
