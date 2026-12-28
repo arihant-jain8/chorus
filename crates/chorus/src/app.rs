@@ -177,7 +177,8 @@ impl Chorus {
                         if let Some(r) = &router {
                             match r.set_source_volume(volume) {
                                 Ok(()) => {
-                                    state_thread.lock().unwrap().source_volume = volume;
+                                    state_thread.lock().unwrap().source_volume =
+                                        volume.clamp(0.0, 1.0);
                                     let _ = event_tx.send(Event::StateChanged);
                                 }
                                 Err(e) => eprintln!("source volume error: {}", e),
@@ -240,7 +241,9 @@ impl Chorus {
                     let curr = cpal::default_host()
                         .default_output_device()
                         .map(|d| d.to_string());
-                    let needs_rebuild = router.is_none() || curr.as_deref() != Some(&source_name);
+                    let needs_rebuild = router.is_none()
+                        || curr.as_deref() != Some(&source_name)
+                        || router.as_ref().is_some_and(|r| r.source_is_dead());
 
                     if needs_rebuild {
                         println!("(re)Building router for: {:?}", curr);

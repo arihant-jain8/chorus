@@ -290,6 +290,8 @@ A handy trick when you need a value out of the locked section: make the block *p
 - `volume: Arc<AtomicU32>`. There's no `AtomicF32`, so the `f32` is stored as its raw bits with `to_bits()` and read back with `f32::from_bits()`. It's sneaky, it's legal, and everybody does it.
 - `muted: Arc<AtomicBool>`. The UI writes it, and the callback reads it.
 - `dead: Arc<AtomicBool>`. **The reverse direction:** the *error callback* writes `true` on `DeviceNotAvailable`, and the engine thread reads it with `is_dead()` and cleans up. The rule: never do the cleanup inside the callback. Raise a flag and let someone calmer handle it.
+- `CaptureSource` in `source.rs` has a `dead` flag too, but the cure is different: a dead sink is *removed*, while a dead capture means *rebuild everything*, because nothing plays without it. Nobody resets the flag. The old `CaptureSource` is dropped, flag and all, and the new one starts at `false`.
+- **Not every error is fatal.** After `Xrun` (a glitch), `RealtimeDenied` (no priority boost) and `DeviceChanged` (already rerouted) the stream is still running. Treat those as death and you'd rebuild a healthy stream, maybe once a second forever.
 - `stop: Arc<AtomicBool>` (`NetworkSink` only). `Drop` writes it, and the pump thread reads it on every lap.
 
 `Ordering::Relaxed` means "I just need this one value to be consistent. Don't make any promises about other memory." That's fine for independent flags.
@@ -393,6 +395,8 @@ Each `?` is an early-exit door. It also **converts** the error into your functio
 <details><summary>▶ More</summary>
 
 The workspace `Cargo.toml` sets `panic = "abort"` for release builds, so a panic **kills the whole app**. In debug builds, a panic only kills the thread it happens in, which, for the audio thread, means silence with no explanation. Both are bad, which is why the stream-building `.expect()` calls were replaced with `?`.
+
+**The other trap: `unwrap()` takes.** On an `Option<Router>`, `router.unwrap()` moves the router *out*, even if you only wanted to ask it a question (E0382, "borrow of moved value"). To peek inside, borrow first: `router.as_ref().is_some_and(|r| r.source_is_dead())`.
 </details>
 
 ---
@@ -519,7 +523,7 @@ Chorus uses both directions:
 
 **The maintenance tick** (once per second) is the DJ glancing at the room:
 1. **Sweep:** remove sinks whose `dead` flag is set.
-2. **Rebuild check:** if the default output device changed (or there's no router yet), rebuild.
+2. **Rebuild check:** if the default output device changed, the capture died, or there's no router yet, rebuild.
 3. **OS volume check:** if the volume keys changed the source's volume or mute, update State and announce it.
 </details>
 

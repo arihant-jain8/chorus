@@ -125,6 +125,13 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
   app is now the only frontend.
 
 ### Fixed
+- Changing the default device's format (e.g. 48 to 384 kHz) while Chorus ran left every
+  output silent until a restart: the capture stream died, but the router was only rebuilt
+  when the default device's *name* changed. `CaptureSource` now carries a `dead` flag,
+  raised by its error callback for every error except `Xrun`, `RealtimeDenied` and
+  `DeviceChanged` (the stream survives those), and the 1 s tick rebuilds when it is set.
+  Tested on real hardware by switching the format during playback.
+- The source volume stored in `State` is now clamped to 0.0-1.0, like the sinks'.
 - Sink volume had no upper limit, so a WebSocket message with `volume: 50` would
   have amplified the audio 50 times. `Router::set_sink_volume` and the value stored
   in `State` are now clamped to 0.0-1.0.

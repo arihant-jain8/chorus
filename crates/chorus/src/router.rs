@@ -89,6 +89,10 @@ impl Router {
         }
     }
 
+    pub fn source_is_dead(&self) -> bool {
+        self._source.is_dead()
+    }
+
     /// returning positions of the sinks that are disconnected
     /// positions because devices can have same names
     pub fn remove_dead_sink(&mut self) -> Vec<usize> {

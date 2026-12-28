@@ -30,6 +30,8 @@ Track V).
 - **Disconnect detection:** an unplugged sink raises a `dead` flag from its error
   callback; the 1 s tick removes it from `Router` and `State` and the UI repaints.
   The other sinks keep playing.
+- **Capture recovery:** a capture stream that dies (e.g. the default device's format was
+  changed) raises the same kind of flag, and the tick rebuilds the router.
 - **Maintenance tick on an `Instant` timer:** the once-a-second checks run even while a
   stream of commands (a slider drag, a chatty phone) keeps the engine busy.
 - **OS volume polling:** the tick re-reads the default device's volume and mute, so
@@ -47,9 +49,12 @@ Chosen by the user on 2026-12-12. The checklist with status for every item is
 
 1. **NET** (phone over LAN). NET-1, NET-2 and NET-3 are done; **NET-4 is next**. The
    `Sink` trait from NET-2 is the pattern for Track C's `AudioSource` trait.
-2. **Track C** (per-app routing).
-3. **Track A** (app & UI), starting with the setup screen.
-4. Then Track B (audio quality), settings, Track V, Track D. Pull an item forward
+2. **Ship v0.1.0** (chosen 2026-12-28, right after NET-4): embed the phone page, show the
+   address in the window, pairing code, name/icon/license, test the installer on a clean
+   PC, publish on GitHub Releases (unsigned Windows build first).
+3. **Track C** (per-app routing).
+4. **Track A** (app & UI), starting with the setup screen.
+5. Then Track B (audio quality), settings, Track V, Track D. Pull an item forward
    when a feature above needs it (e.g. NET-5 needs RES-2; PAR-3 is easier after
    RES-1). Track V step 0 is a no-code experiment that can happen any time.
 
@@ -89,6 +94,9 @@ Chosen by the user on 2026-12-12. The checklist with status for every item is
   sounds") and Discord (Attenuation) can turn other apps down before Chorus captures
   them, so every output gets quiet music. Likely seen on 2026-12-28. Idea: show a capture
   level meter (A-5) so a quiet source is visible.
+- **A sink whose format changes.** It probably dies like the capture did, but a dead sink is
+  removed, not reopened, so it would stay gone until the next rebuild. Untested; belongs
+  with the setup screen's device detection.
 - **Volume ramping.** Gain jumps to the new value in one callback, which can click
   ("zipper noise"). Step the gain toward the target over a few samples.
 
@@ -206,9 +214,14 @@ per-app capture plus the PAR-3 mixer.
 - **NET-3 ✅ (2026-12-28): phone as a speaker.** Raw PCM over an `/audio` WebSocket into a
   Web Audio player with a 100 ms cushion.
 - **NET-4 (next): WebRTC + Opus.** Built for low delay, and Opus needs a small fraction of
-  raw PCM's bandwidth. Signaling (exchanging the connection details) can reuse `/ws`. To
-  check first: whether a receive-only connection works from a page served over plain
-  `http`.
+  raw PCM's bandwidth. Signaling (exchanging the connection details) can reuse `/ws`.
+  Checked 2026-12-28 in desktop Chrome: a receive-only connection works from a plain
+  `http` page; Safari and phones are untested. The browser hides its IP behind a `.local`
+  name, so the PC must learn the address from incoming packets. Opus takes 48 kHz at
+  most and not 44.1 kHz, so the phone's copy needs resampling (`rubato`) first. The same
+  resampler would help `/audio`: a 384 kHz default device sends about 25 Mbit/s per phone
+  today, against about 3 at 48 kHz. Proposed, not decided: keep `/audio` as a "Lossless"
+  mode beside a "Low delay" Opus mode.
 - **NET-5: tight sync with local speakers.** Timestamped frames, a shared clock, and
   scheduling to a target delay; reuses RES-2 drift correction. The hardest item here.
 - **NET-6: several phones.** Each with its own sink and volume (today they all share the
