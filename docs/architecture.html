@@ -203,6 +203,18 @@
   .tip b { color: var(--fg); }
   .tip code { font-family: var(--mono); font-size: 0.86em; background: var(--bg); padding: 1px 6px; border-radius: 6px; border: 1px solid var(--border); }
 
+  /* reference tables: queues and conversions */
+  .tbl { overflow-x: auto; margin: 0 0 20px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
+  .tbl table { border-collapse: collapse; width: 100%; min-width: 640px; font-size: 0.88rem; }
+  .tbl th { text-align: left; color: var(--fg-faint); font-size: 0.76rem; letter-spacing: 0.05em; text-transform: uppercase; }
+  .tbl th, .tbl td { padding: 10px 14px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  .tbl tr:last-child td { border-bottom: 0; }
+  .tbl td { color: var(--fg-dim); }
+  .tbl td:first-child { color: var(--fg); font-weight: 600; }
+  .tbl code { font-family: var(--mono); font-size: 0.92em; color: var(--fg); }
+  .tbl tr.planned td { opacity: 0.75; font-style: italic; }
+  .tbl-note { color: var(--fg-dim); font-size: 0.9rem; margin: 0 0 44px; }
+
   /* connector arrow between layers */
   .between { text-align: center; margin: -32px 0 32px; }
   .between span {
@@ -291,6 +303,50 @@
       </ol>
     </div>
   </div>
+
+  <!-- ===================== QUEUES + CONVERSIONS ===================== -->
+  <p class="h2">Queues and channels</p>
+  <div class="tbl"><table>
+    <thead><tr><th>Queue</th><th>From → to</th><th>Holds</th><th>When it is full</th></tr></thead>
+    <tbody>
+      <tr><td>Command channel</td><td>window and phones → audio thread</td><td><code>mpsc</code>, no limit</td><td>never full; the thread reads one at a time</td></tr>
+      <tr><td>Event channel</td><td>audio thread → announcer thread</td><td><code>mpsc</code>, no limit</td><td>never full</td></tr>
+      <tr><td>State broadcast</td><td>announcer → every <code>/ws</code> socket</td><td>16 States</td><td>a slow phone skips old States; each one is a full snapshot</td></tr>
+      <tr><td>Ring buffer (one per output)</td><td>capture callback → output callback or pump thread</td><td>100 ms of <code>f32</code></td><td>new samples are dropped. Empty: an <code>OutputSink</code> plays silence, the pump just waits</td></tr>
+      <tr><td>Audio channel</td><td>pump thread → forwarder thread</td><td><code>sync_channel(8)</code>, about 160 ms</td><td>the new chunk is dropped</td></tr>
+      <tr><td>Audio broadcast</td><td>forwarder → every <code>/audio</code> socket</td><td>16 chunks, about 320 ms</td><td>a slow phone skips the oldest chunks</td></tr>
+      <tr><td><code>nextTime</code> schedule</td><td>player.js → phone speaker</td><td>up to 300 ms</td><td>the new chunk is dropped</td></tr>
+    </tbody>
+  </table></div>
+  <p class="tbl-note">Rule for live audio: late is worse than lost, so every audio queue has a limit. State and volumes are shared directly (<code>Mutex</code>, atomics), not queued.</p>
+
+  <p class="h2">What happens to the audio</p>
+  <div class="tbl"><table>
+    <thead><tr><th>Step</th><th>What it does to the audio</th><th>Result for 20 ms</th></tr></thead>
+    <tbody>
+      <tr><td>Windows mixer</td><td>mixes all apps into the default device's format</td><td>384 kHz stereo</td></tr>
+      <tr><td>CaptureSource</td><td>copies the same <code>f32</code> samples into every ring buffer; no conversion</td><td>15,360 numbers = 61,440 bytes</td></tr>
+      <tr><td>OutputSink</td><td>× volume or mute. Runs at the source's rate; Windows converts to the device's own format</td><td>15,360 numbers</td></tr>
+      <tr><td>NetworkSink</td><td>× volume or mute, then packs an <code>AudioChunk</code></td><td>15,360 numbers (sometimes 23,040: the pump woke late)</td></tr>
+      <tr><td>to_bytes()</td><td>8-byte header + little-endian <code>f32</code></td><td>61,448 bytes, about 25 Mbit/s</td></tr>
+      <tr><td>player.js</td><td>bytes → <code>f32</code> → separate L and R → optional boost</td><td>played at the chunk's own rate; the phone converts to its hardware's</td></tr>
+      <tr class="planned"><td>Planned: Framer → To48k</td><td>exact 20 ms frames, resampled to 48 kHz</td><td>1,920 numbers = 7,680 bytes</td></tr>
+      <tr class="planned"><td>Planned: Lossless mode</td><td>the same <code>to_bytes()</code> over <code>/audio</code></td><td>7,688 bytes, about 3 Mbit/s</td></tr>
+      <tr class="planned"><td>Planned: Low delay mode</td><td><code>Encoder</code> (Opus, 256 kbit/s) over WebRTC</td><td>about 640 bytes, about 0.26 Mbit/s</td></tr>
+    </tbody>
+  </table></div>
+  <p class="tbl-note">Sizes are for a 384 kHz stereo source (Audiocular D07). At 48 kHz everything before the planned steps is 8 times smaller. Planned steps are built and tested (Framer, To48k, Encoder) but not connected.</p>
+
+  <p class="h2">What happens to volumes and state</p>
+  <div class="tbl"><table>
+    <thead><tr><th>Value</th><th>Conversions on the way</th></tr></thead>
+    <tbody>
+      <tr><td>Output or Phone volume</td><td>slider 0.0–1.0 → JSON or invoke → <code>f32</code>, clamped → <code>to_bits()</code> → <code>AtomicU32</code> → back to <code>f32</code> in the audio code</td></tr>
+      <tr><td>Source volume</td><td>slider 0.0–1.0 → <code>f32</code> → whole percent (<code>u8</code>, 0–100) → the OS volume</td></tr>
+      <tr><td>State</td><td><code>Arc&lt;Mutex&lt;State&gt;&gt;</code> → clone → JSON (serde) → JavaScript object → sliders and buttons</td></tr>
+    </tbody>
+  </table></div>
+  <p class="tbl-note"></p>
 
   <!-- ===================== LAYERS ===================== -->
   <p class="h2">The five layers</p>
@@ -565,7 +621,7 @@
   <!-- LAYER 4 -->
   <div class="layer">
     <div class="layer-head"><span class="idx">4</span><span class="name">Audio engine</span></div>
-    <p class="layer-path">crates/chorus/src/ — router.rs · source.rs · sink.rs · output.rs · network.rs · (pure, zero UI deps)</p>
+    <p class="layer-path">crates/chorus/src/ — router.rs · source.rs · sink.rs · output.rs · network.rs · framer.rs · resampler.rs · encoder.rs · (pure, zero UI deps)</p>
 
     <details class="card both">
       <summary>
@@ -688,6 +744,67 @@
         <div class="sect">
           <div class="sect-label">method</div>
           <div class="method"><div class="sig">to_bytes() → Vec&lt;u8&gt;</div><div class="desc">little-endian: sample_rate (u32), channels (u32), then the f32 samples. player.js reads the same layout.</div></div>
+        </div>
+      </div>
+    </details>
+
+    <details class="card audio">
+      <summary>
+        <div class="name-row"><h4>Framer</h4><span class="kind">struct · the bucket (NET-4)</span></div>
+        <p class="role">Cuts uneven chunks into exact 20 ms frames and keeps the leftovers. Tested, not connected yet.</p>
+        <span class="loc">framer.rs:1</span>
+      </summary>
+      <div class="body">
+        <div class="sect">
+          <div class="sect-label">fields</div>
+          <div class="field"><span class="k">buf</span><span class="t">Vec&lt;f32&gt;</span><span class="d">samples waiting for a full frame</span></div>
+          <div class="field"><span class="k">frame_len</span><span class="t">usize</span><span class="d">numbers per frame, all channels together: 15,360 at 384 kHz stereo</span></div>
+        </div>
+        <div class="sect">
+          <div class="sect-label">methods</div>
+          <div class="method"><div class="sig">push(&amp;mut self, samples: &amp;[f32])</div><div class="desc">add samples to the end of <code>buf</code></div></div>
+          <div class="method"><div class="sig">pop_frame(&amp;mut self) → Option&lt;Vec&lt;f32&gt;&gt;</div><div class="desc">take the oldest <code>frame_len</code> numbers, or <code>None</code> if there aren't enough. Call it in a <code>while let</code> loop so frames never pile up.</div></div>
+        </div>
+      </div>
+    </details>
+
+    <details class="card audio">
+      <summary>
+        <div class="name-row"><h4>To48k</h4><span class="kind">struct · resampler (NET-4)</span></div>
+        <p class="role">Turns 20 ms at any common sample rate into 20 ms at 48 kHz. Tested, not connected yet.</p>
+        <span class="loc">resampler.rs:4</span>
+      </summary>
+      <div class="body">
+        <div class="sect">
+          <div class="sect-label">fields</div>
+          <div class="field"><span class="k">inner</span><span class="t">Option&lt;Fft&lt;f32&gt;&gt;</span><span class="d">the rubato resampler; <code>None</code> when the source is already 48 kHz</span></div>
+          <div class="field"><span class="k">channels</span><span class="t">usize</span><span class="d">2 = stereo</span></div>
+          <div class="field"><span class="k">frames_in</span><span class="t">usize</span><span class="d">samples per channel in 20 ms = sample rate ÷ 50</span></div>
+        </div>
+        <div class="sect">
+          <div class="sect-label">methods</div>
+          <div class="method"><div class="sig">frame_len() → usize</div><div class="desc"><code>frames_in × channels</code>; tells <code>Framer</code> what size to cut</div></div>
+          <div class="method"><div class="sig">process(&amp;mut self, frame: &amp;[f32]) → Vec&lt;f32&gt;</div><div class="desc">one frame in, 960 samples per channel out. Removes frequencies above about 24 kHz first, so nothing aliases.</div></div>
+        </div>
+      </div>
+    </details>
+
+    <details class="card audio">
+      <summary>
+        <div class="name-row"><h4>Encoder</h4><span class="kind">struct · Opus (NET-4)</span></div>
+        <p class="role">Compresses one 20 ms frame at 48 kHz into a small packet, about 640 bytes at 256 kbit/s. For the Low delay mode. Tested, not connected yet.</p>
+        <span class="loc">encoder.rs:5</span>
+      </summary>
+      <div class="body">
+        <div class="sect">
+          <div class="sect-label">fields</div>
+          <div class="field"><span class="k">inner</span><span class="t">OpusEncoder</span><span class="d">from the pure Rust <code>opus-rs</code> crate</span></div>
+          <div class="field"><span class="k">out</span><span class="t">Vec&lt;u8&gt;</span><span class="d">1,500-byte buffer reused for every packet</span></div>
+        </div>
+        <div class="sect">
+          <div class="sect-label">methods</div>
+          <div class="method"><div class="sig">new(channels, bitrate) → Result&lt;Self&gt;</div><div class="desc">48 kHz, tuned for music (<code>Application::Audio</code>)</div></div>
+          <div class="method"><div class="sig">encode(&amp;mut self, frame: &amp;[f32]) → Result&lt;Vec&lt;u8&gt;&gt;</div><div class="desc">writes into <code>out</code> and returns only the bytes that were used</div></div>
         </div>
       </div>
     </details>
