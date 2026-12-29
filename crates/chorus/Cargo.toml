@@ -7,7 +7,9 @@ edition = "2024"
 # (desktop/Tauri, the examples) depends on this one crate.
 [dependencies]
 cpal = "0.18.2"
-ringbuf = "0.5.1"
+opus-rs = "0.1.42"
+ringbuf = "0.6.1"
+rubato = "5.2.0"
 serde = {version= "1.0.229", features = ["derive"]}
 volumecontrol = "0.1.4"
 

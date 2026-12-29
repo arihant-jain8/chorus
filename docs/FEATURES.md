@@ -11,7 +11,7 @@ _Last updated: 2026-12-28_
 
 **Chosen order (2026-12-12):** NET → Track C (per-app routing) → Track A (app & UI).
 The other tracks follow, or get pulled in when a feature above needs them.
-**Now:** NET-1 to NET-3 are done; NET-4 is next, then shipping v0.1.0 (decided 2026-12-28).
+**Now:** NET-1 to NET-3 are done; NET-4 is in progress, then shipping v0.1.0 (decided 2026-12-28).
 
 ---
 
@@ -40,7 +40,7 @@ The other tracks follow, or get pulled in when a feature above needs them.
 | ✅ | NET-1 | Phone as a remote | Medium | Open `http://<pc-ip>:7878` on your phone and control Chorus | **Done 2026-12-26.** An axum server serves the page; a `/ws` WebSocket carries commands in and live State out; `transport.js` lets the same page run in the window and on the phone. Known gaps: no login, and release builds need the frontend served from embedded files |
 | ✅ | NET-2 | `NetworkSink` | Large | An output that sends audio over the network instead of to a sound card | **Done 2026-12-27.** Ring buffer → pump thread (~20 ms) → bounded channel of `AudioChunk`s. Shows up as the "Phone" output with its own volume and mute |
 | ✅ | NET-3 | Phone as a speaker, casual sync | Large | Your phone plays Chorus audio, a moment behind the PC | **Done 2026-12-28.** Raw f32 PCM over an `/audio` WebSocket; `player.js` queues the chunks end to end with a 100 ms cushion, behind a "Tap to listen" button. "Boost" (1x–8x) for quiet music. About 3 Mbit/s per phone. Known gaps: no Opus yet, all phones share one "Phone" volume, locking the phone may stop playback |
-| ⬜ | NET-4 | Better transport (WebRTC + Opus) | Large | Lower, steadier delay and far less Wi-Fi traffic | **Next up.** Steps: 960-sample framing, resample to 48 kHz, Opus, connect over `/ws`, send, switch the page over |
+| 🚧 | NET-4 | Better transport (WebRTC + Opus) | Large | Lower, steadier delay and far less Wi-Fi traffic | **In progress.** Done: framing, resampling to 48 kHz, Opus encoding (tested, not connected yet). Left: 48 kHz `/audio` (Lossless mode), connect over `/ws`, send Opus (Low delay mode), mode switch on the page |
 | ⬜ | NET-5 | Tight sync with local speakers | Huge | Phone and PC speakers play in step (multi-room) | Hardest item on the roadmap. Timestamped frames + shared clock; reuses RES-2 drift correction |
 | ⬜ | NET-6 | Multiple phones + discovery | Medium | Several phones, each its own sink and volume; join by QR code | |
 | ⬜ | — | Pairing code | Small | Only people you give the code to can control Chorus or listen to the PC | Must cover both `/ws` and `/audio` |

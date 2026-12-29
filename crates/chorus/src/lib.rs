@@ -1,6 +1,9 @@
 pub mod app;
+pub mod encoder;
+pub mod framer;
 pub mod network;
 pub mod output;
+pub mod resampler;
 pub mod router;
 pub mod sink;
 pub mod source;

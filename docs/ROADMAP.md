@@ -220,8 +220,10 @@ per-app capture plus the PAR-3 mixer.
   name, so the PC must learn the address from incoming packets. Opus takes 48 kHz at
   most and not 44.1 kHz, so the phone's copy needs resampling (`rubato`) first. The same
   resampler would help `/audio`: a 384 kHz default device sends about 25 Mbit/s per phone
-  today, against about 3 at 48 kHz. Proposed, not decided: keep `/audio` as a "Lossless"
-  mode beside a "Low delay" Opus mode.
+  today, against about 3 at 48 kHz. **Decided 2026-12-30: two modes**,
+  "Low delay" (Opus over WebRTC) and "Lossless" (48 kHz samples over `/audio`).
+  Done so far: `Framer`, `To48k` and `Encoder`, tested but not connected. Next: connect
+  `Framer` and `To48k` to `/audio`, then WebRTC.
 - **NET-5: tight sync with local speakers.** Timestamped frames, a shared clock, and
   scheduling to a target delay; reuses RES-2 drift correction. The hardest item here.
 - **NET-6: several phones.** Each with its own sink and volume (today they all share the

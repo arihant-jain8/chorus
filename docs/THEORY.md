@@ -23,6 +23,7 @@
 9. [Async Rust](#9-async-rust)
 10. [The web server stack (NET-1)](#10-the-web-server-stack-net-1)
 11. [Audio to the phone (NET-3)](#11-audio-to-the-phone-net-3)
+12. [Smaller audio for the phone (NET-4)](#12-smaller-audio-for-the-phone-net-4)
 
 ---
 
@@ -46,6 +47,18 @@ Sound is air wiggling. A microphone turns the wiggle into a voltage, and the com
 **Volume** is literally multiplication: `sample * 0.5` is half as loud. That's what the `*s *= vol` line in `output.rs` does. Mute is just multiplying by `0.0`. Revolutionary.
 </details>
 
+### Frequency and amplitude ✅
+**Frequency is how many times the wave wiggles per second (its pitch). Amplitude is how tall the wave is (its loudness).**
+
+<details><summary>▶ More</summary>
+
+![Low and high frequency waves, and small and large amplitude waves](images/frequency-amplitude.png)
+
+Frequency is measured in **Hz**, "times per second". People hear up to about 20,000 Hz.
+
+**Don't mix it up with the sample rate**, which is also in Hz. Think of filming someone waving: the hand moves 3 times a second (frequency), the camera takes 30 pictures a second (sample rate). A faster camera doesn't make the hand move faster.
+</details>
+
 ### Sample rate, channels, frames ✅
 **Sample rate** is samples per second (44 100 or 48 000). **Channels** is how many streams play together (2 = stereo). A **frame** is one sample per channel, all at the same instant.
 
@@ -58,7 +71,29 @@ Stereo samples are **interleaved**: left, right, left, right...
    └frame 0┘ └frame 1┘
 ```
 
-At 48 000 Hz stereo, that's 96 000 `f32`s every second. This is why Chorus forces every sink to use the **source's** channel count and sample rate (`router.rs`). If they disagreed, the numbers would get misread, and you'd hear chipmunks or demons. (Proper resampling is Track B.)
+At 48 000 Hz stereo, that's 96 000 `f32`s every second. This is why Chorus forces every sink to use the **source's** channel count and sample rate (`router.rs`). If they disagreed, the numbers would get misread, and you'd hear chipmunks or demons. (Resampling for the sound cards is Track B.)
+
+![Left and right samples interleaved, and one second split into 50 frames](images/stereo-interleaving.png)
+
+**"Frame" has two meanings.** To cpal it's one sample per channel. To Opus it's a whole **20 ms piece**: 48,000 ÷ 50 = 960 samples per channel, × 2 channels = **1,920 numbers**. The picture shows the second kind.
+</details>
+
+### Aliasing ✅
+**Measure a wave too rarely and you record a different, lower note that was never there.**
+
+<details><summary>▶ More</summary>
+
+![Enough samples follow the wave; too few trace a false, slower wave](images/aliasing.png)
+
+You need **more than 2 samples per wiggle**, so a sample rate can only hold frequencies up to **half** of itself:
+
+| Sample rate | Highest frequency it can hold |
+|---|---|
+| 8,000 Hz (old phone calls) | 4,000 Hz |
+| 48,000 Hz | 24,000 Hz |
+| 384,000 Hz | 192,000 Hz |
+
+This is why you can't go from 384 kHz to 48 kHz by keeping every 8th sample: a 30 kHz sound nobody can hear would come back as an 18 kHz one that you can. Remove the high frequencies **first**. See [Resampling](#resampling).
 </details>
 
 ### Audio callback ✅
@@ -1002,6 +1037,94 @@ Listening from a browser on the *same* PC makes Chorus capture its own output an
 Anything **before** the capture point changes the phone's loudness; the main Windows volume doesn't (measured 2026-12-28 on the Audiocular D07: 66% → 31% left the captured level unchanged). So a quiet phone means something *before* the capture point is turning the music down.
 
 **Gotcha: call ducking.** Windows can lower other apps by 80% during a call (`mmsys.cpl` → Communications → "Do nothing" turns it off), and Discord has its own Attenuation setting. On 2026-12-28 Spotify reached Chorus at a peak of about 0.1 with its slider at 100%, then 0.73 after Discord was closed. Ducking is the likely cause, not a proven one.
+
+---
+
+## 12. Smaller audio for the phone (NET-4)
+
+**Status:** `framer.rs`, `resampler.rs` and `encoder.rs` are written and tested, but not connected to the app yet. WebRTC comes after.
+
+### The whole trip
+**Cut out 20 ms, convert it to 48 kHz, describe it with Opus, send it.**
+
+<details><summary>▶ More</summary>
+
+![One 20 ms piece of sound from the D07 to the phone, with its size at each step](images/pipeline-20ms.png)
+
+The sizes are for the Audiocular D07 at 384 kHz stereo, with Opus at 256 kbit/s. Packet sizes vary a little; this one was 641 bytes. In total, the Wi-Fi carries about **96 times less** than the D07 produces.
+
+**Two modes, both kept (decided 2026-12-30):**
+
+| | Low delay | Lossless |
+|---|---|---|
+| Path | `Framer` → `To48k` → `Encoder` → WebRTC | `Framer` → `To48k` → `/audio` WebSocket |
+| Data | ~0.26 Mbit/s | ~3 Mbit/s |
+| Bad Wi-Fi | skips a tiny piece | waits, so it may pause |
+
+"Lossless" means nothing is compressed *after* the conversion to 48 kHz.
+</details>
+
+### Framing: the bucket
+**Chunks arrive in uneven sizes, but the next steps need exact ones.** `Framer` pours chunks in, scoops exact pieces out, and keeps the leftovers for next time.
+
+<details><summary>▶ More</summary>
+
+```
+ frame_len = sample rate ÷ 50 × channels        (50 pieces a second = 20 ms each)
+```
+
+| Source | One speaker | `frame_len` (stereo) |
+|---|---|---|
+| 384,000 Hz | 7,680 | 15,360 |
+| 48,000 Hz | 960 | 1,920 |
+| 44,100 Hz | 882 | 1,764 |
+
+`pop_frame()` returns `None` until there's enough, then `drain(..frame_len)` takes the oldest numbers and leaves the rest. `To48k::frame_len()` tells the `Framer` which size to cut, so the maths lives in one place.
+</details>
+
+### Resampling
+**Change how many samples describe the sound, without changing its pitch or speed.** `To48k` uses the `rubato` crate, because Opus takes 48 kHz at most.
+
+<details><summary>▶ More</summary>
+
+**View 1: as frequencies.** An **FFT** (Fast Fourier Transform) turns samples into a recipe: which frequencies are in the sound, and how strong each is. Cross out everything above about 24 kHz, turn the recipe back into samples, and 960 are enough where there were 7,680.
+
+![The spectrum of 384 kHz audio, with everything above 24 kHz removed](images/resampling-fft.png)
+
+Measured with `rubato`: tones at 1 kHz and 18 kHz came through at full strength, and a 30 kHz tone disappeared.
+
+**View 2: as samples.** The same thing seen from the other side: each output sample is a **weighted average** of the input samples around it. Then the weights slide along by 8 for the next one.
+
+![A weighted average of nearby samples makes each output, then slides by 8](images/resampling-weights.png)
+
+The curve is simplified. The real filter covers far more samples and dips below zero in places.
+
+It adds about 10 ms of delay. A source that is already at 48 kHz skips this step (`inner` is `None`).
+</details>
+
+### Opus
+**Don't send the samples, send a short description of the sound.** Like saying "a big circle with a small square inside" instead of listing every dot of a drawing.
+
+<details><summary>▶ More</summary>
+
+![The wave becomes frequencies in bands, then a packet with a label, loudness and pattern](images/opus-packet.png)
+
+- **Label** (1 byte): "20 ms, stereo, one frame".
+- **Loudness per band:** how strong each range of notes is. Low notes get narrow bands because our ears tell them apart better.
+- **Pattern inside each band:** the finer shape. Most of the bytes go here.
+
+A single packet byte means nothing alone; the bytes only describe the sound together. A one-frame packet is never more than 1,276 bytes, so the 1,500-byte `out` buffer always fits it, and `encode` returns only the `n` bytes that were used.
+
+**Lossy** means the phone gets *almost* the same samples back:
+
+![Six samples before and after Opus: close, but not identical](images/opus-lossy.png)
+
+These are real values from a test sound at 256 kbit/s. They were decoded on the PC and lined up, because Opus also adds about 6.5 ms of delay.
+
+**Why `opus-rs`?** It's pure Rust, so no CMake is needed. On the same test sound its quality matched the official C library.
+</details>
+
+---
 
 ## Further reading
 

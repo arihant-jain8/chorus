@@ -96,6 +96,12 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
   - The buttons are hidden in the desktop window and on `localhost`, where Chorus would
     capture its own playback and echo.
 
+- **NET-4 building blocks (not connected yet).** `Framer` cuts uneven chunks into exact
+  20 ms frames, `To48k` resamples them to 48 kHz (`rubato`), and `Encoder` compresses them
+  with Opus (`opus-rs`). Each has a unit test.
+- **Diagrams in the theory notes** (`docs/images/`): eight pictures covering sound waves,
+  sampling, aliasing, stereo, resampling and Opus, plus a new NET-4 section.
+
 ### Changed
 - **Documentation refresh (2026-12-28).** The architecture map now covers the web
   server, the phone page, the `Sink` trait and `NetworkSink`; README explains phone
