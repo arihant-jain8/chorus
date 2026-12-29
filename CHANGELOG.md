@@ -96,9 +96,13 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
   - The buttons are hidden in the desktop window and on `localhost`, where Chorus would
     capture its own playback and echo.
 
-- **NET-4 building blocks (not connected yet).** `Framer` cuts uneven chunks into exact
-  20 ms frames, `To48k` resamples them to 48 kHz (`rubato`), and `Encoder` compresses them
-  with Opus (`opus-rs`). Each has a unit test.
+- **NET-4, Lossless mode.** The phone now always gets exact 20 ms chunks at 48 kHz,
+  whatever the default device runs at. `Framer` cuts uneven chunks, `To48k` resamples them
+  (`rubato`), and `Converter` joins the two inside `NetworkSink`'s pump thread. With a
+  384 kHz device that cut the traffic from about 25 to 3.08 Mbit/s per phone. Tested by
+  switching the device's format several times during playback.
+- **NET-4, Opus encoder (not connected yet).** `Encoder` compresses a 20 ms frame
+  (`opus-rs`), for the coming Low delay mode.
 - **Diagrams in the theory notes** (`docs/images/`): eight pictures covering sound waves,
   sampling, aliasing, stereo, resampling and Opus, plus a new NET-4 section.
 

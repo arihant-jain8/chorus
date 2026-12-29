@@ -31,13 +31,13 @@ fn main() {
 
     let spec = hound::WavSpec {
         channels: config.channels,
-        sample_rate: config.sample_rate,
+        sample_rate: 48_000,
         bits_per_sample: 32,
         sample_format: hound::SampleFormat::Float,
     };
     let mut writer = hound::WavWriter::create("test.wav", spec).unwrap();
 
-    let target = capacity * 50; // capacity is 100 ms, so × 50 = 5 seconds
+    let target = 48_000 * config.channels as usize * 5; // 5 seconds of audio at 48 kHz
     let mut written = 0;
     println!("Recording 5 seconds...");
 

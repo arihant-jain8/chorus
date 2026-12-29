@@ -13,6 +13,7 @@ use ringbuf::{
     traits::{Consumer, Split},
 };
 
+use crate::converter::Converter;
 use crate::sink::Sink;
 
 pub struct AudioChunk {
@@ -54,16 +55,18 @@ impl NetworkSink {
         let pump = thread::spawn(move || {
             // 1. keep the handle
             let mut scratch = vec![0.0; capacity];
+            let mut converter = Converter::new(sample_rate, channels);
 
-            while !stop_cb.load(Ordering::Relaxed) {
+            'pump: while !stop_cb.load(Ordering::Relaxed) {
                 thread::sleep(Duration::from_millis(20));
 
+                // 1. take whatever the capture has put in the ring buffer
                 let n = cons.pop_slice(&mut scratch);
-
                 if n == 0 {
                     continue;
                 }
 
+                // 2. apply volume or mute
                 let vol = if muted_cb.load(Ordering::Relaxed) {
                     0.0
                 } else {
@@ -78,13 +81,15 @@ impl NetworkSink {
                     samples,
                 };
 
-                // trying to send the chunks over the thread using tx
-                match tx.try_send(chunk) {
-                    Ok(()) => {}                     // sent
-                    Err(TrySendError::Full(_)) => {} // pipe is full; drop this chunk
-                    Err(TrySendError::Disconnected(_)) => {
-                        dead_cb.store(true, Ordering::Relaxed);
-                        break;
+                // 3. NEW: convert to 20ms pieces at 48 kHz, and send each one
+                for out in converter.convert(&chunk) {
+                    match tx.try_send(out) {
+                        Ok(()) => {}                     // sent
+                        Err(TrySendError::Full(_)) => {} // pipe is full; drop this piece
+                        Err(TrySendError::Disconnected(_)) => {
+                            dead_cb.store(true, Ordering::Relaxed);
+                            break 'pump; // leave the while loop, not just the for
+                        }
                     }
                 }
             }
@@ -164,16 +169,24 @@ mod tests {
     #[test]
     fn volume_is_applied() {
         let (tx, rx) = sync_channel(8);
+        let (_sink, mut prod) = NetworkSink::new("test".to_string(), 48_000, 2, 4096, 0.5, tx);
 
-        let (_sink, mut prod) = NetworkSink::new("test".to_string(), 48000, 2, 1024, 0.5, tx);
-
-        prod.push_slice(&[1.0, -0.5, 0.25, 0.0]);
+        prod.push_slice(&[1.0; 1920]); // exactly 20 ms
 
         let chunk = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(chunk.samples, vec![0.5; 1920]);
+    }
 
-        assert_eq!(chunk.sample_rate, 48000);
-        assert_eq!(chunk.channels, 2);
-        assert_eq!(chunk.samples, &[0.5, -0.25, 0.125, 0.0]);
+    #[test]
+    fn output_is_always_48k() {
+        let (tx, rx) = sync_channel(8);
+        let (_sink, mut prod) = NetworkSink::new("test".to_string(), 384_000, 2, 76_800, 1.0, tx);
+
+        prod.push_slice(&[0.0; 15_360]); // 20 ms at 384 kHz
+
+        let chunk = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(chunk.sample_rate, 48_000);
+        assert_eq!(chunk.samples.len(), 1920);
     }
 
     #[test]

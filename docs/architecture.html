@@ -296,6 +296,7 @@
       <ol class="steps">
         <li class="key">ring buffer <span class="lbl">same fan-out as every sink</span></li>
         <li class="key">NetworkSink pump thread <span class="lbl">every ~20 ms, ×volume / mute</span></li>
+        <li class="key">Converter <span class="lbl">exact 20 ms chunks at 48 kHz</span></li>
         <li class="key">sync_channel(8) of AudioChunk</li>
         <li class="key">forwarder thread <span class="lbl">to_bytes() → broadcast</span></li>
         <li class="key">/audio WebSocket <span class="lbl">one per listening phone</span></li>
@@ -327,15 +328,14 @@
       <tr><td>Windows mixer</td><td>mixes all apps into the default device's format</td><td>384 kHz stereo</td></tr>
       <tr><td>CaptureSource</td><td>copies the same <code>f32</code> samples into every ring buffer; no conversion</td><td>15,360 numbers = 61,440 bytes</td></tr>
       <tr><td>OutputSink</td><td>× volume or mute. Runs at the source's rate; Windows converts to the device's own format</td><td>15,360 numbers</td></tr>
-      <tr><td>NetworkSink</td><td>× volume or mute, then packs an <code>AudioChunk</code></td><td>15,360 numbers (sometimes 23,040: the pump woke late)</td></tr>
-      <tr><td>to_bytes()</td><td>8-byte header + little-endian <code>f32</code></td><td>61,448 bytes, about 25 Mbit/s</td></tr>
-      <tr><td>player.js</td><td>bytes → <code>f32</code> → separate L and R → optional boost</td><td>played at the chunk's own rate; the phone converts to its hardware's</td></tr>
-      <tr class="planned"><td>Planned: Framer → To48k</td><td>exact 20 ms frames, resampled to 48 kHz</td><td>1,920 numbers = 7,680 bytes</td></tr>
-      <tr class="planned"><td>Planned: Lossless mode</td><td>the same <code>to_bytes()</code> over <code>/audio</code></td><td>7,688 bytes, about 3 Mbit/s</td></tr>
-      <tr class="planned"><td>Planned: Low delay mode</td><td><code>Encoder</code> (Opus, 256 kbit/s) over WebRTC</td><td>about 640 bytes, about 0.26 Mbit/s</td></tr>
+      <tr><td>NetworkSink pump</td><td>× volume or mute</td><td>15,360 numbers (sometimes 23,040: the pump woke late)</td></tr>
+      <tr><td>Converter</td><td><code>Framer</code> cuts exact 20 ms frames, <code>To48k</code> resamples each to 48 kHz</td><td>1,920 numbers = 7,680 bytes</td></tr>
+      <tr><td>to_bytes()</td><td>8-byte header + little-endian <code>f32</code></td><td>7,688 bytes, 3.08 Mbit/s measured (about 25 before the Converter)</td></tr>
+      <tr><td>player.js</td><td>bytes → <code>f32</code> → separate L and R → optional boost</td><td>played at 48 kHz; the phone converts to its hardware's rate</td></tr>
+      <tr class="planned"><td>Planned: Low delay mode</td><td><code>Encoder</code> (Opus, 256 kbit/s) over WebRTC, instead of <code>to_bytes()</code></td><td>about 640 bytes, about 0.26 Mbit/s</td></tr>
     </tbody>
   </table></div>
-  <p class="tbl-note">Sizes are for a 384 kHz stereo source (Audiocular D07). At 48 kHz everything before the planned steps is 8 times smaller. Planned steps are built and tested (Framer, To48k, Encoder) but not connected.</p>
+  <p class="tbl-note">Sizes are for a 384 kHz stereo source (Audiocular D07). A 48 kHz source is 8 times smaller until the Converter, which then only cuts frames. For the planned mode, the Encoder is built and tested but WebRTC is not started.</p>
 
   <p class="h2">What happens to volumes and state</p>
   <div class="tbl"><table>
@@ -621,7 +621,7 @@
   <!-- LAYER 4 -->
   <div class="layer">
     <div class="layer-head"><span class="idx">4</span><span class="name">Audio engine</span></div>
-    <p class="layer-path">crates/chorus/src/ — router.rs · source.rs · sink.rs · output.rs · network.rs · framer.rs · resampler.rs · encoder.rs · (pure, zero UI deps)</p>
+    <p class="layer-path">crates/chorus/src/ — router.rs · source.rs · sink.rs · output.rs · network.rs · converter.rs · framer.rs · resampler.rs · encoder.rs · (pure, zero UI deps)</p>
 
     <details class="card both">
       <summary>
@@ -710,7 +710,7 @@
       <summary>
         <div class="name-row"><h4>NetworkSink</h4><span class="kind">struct · an output with no sound card</span></div>
         <p class="role">Shows up as "Phone". No hardware asks for samples, so its own pump thread empties the ring buffer.</p>
-        <span class="loc">network.rs:24</span>
+        <span class="loc">network.rs:25</span>
       </summary>
       <div class="body">
         <div class="sect">
@@ -722,7 +722,7 @@
         </div>
         <div class="sect">
           <div class="sect-label">methods</div>
-          <div class="method"><div class="sig">new(name, sample_rate, channels, capacity, initial_volume, tx) → (NetworkSink, HeapProd&lt;f32&gt;)</div><div class="desc">spawn the pump: every ~20 ms, pop → ×volume → <code>try_send</code> an AudioChunk. Full channel → drop the chunk; closed channel → raise <code>dead</code> and stop.</div></div>
+          <div class="method"><div class="sig">new(name, sample_rate, channels, capacity, initial_volume, tx) → (NetworkSink, HeapProd&lt;f32&gt;)</div><div class="desc">spawn the pump: every ~20 ms, pop → ×volume → <code>Converter</code> → <code>try_send</code> each 48 kHz AudioChunk. Full channel → drop the chunk; closed channel → raise <code>dead</code> and stop.</div></div>
           <div class="method"><div class="sig">Drop</div><div class="desc">set <code>stop</code>, then join, so router rebuilds never leave old pumps running</div></div>
         </div>
       </div>
@@ -731,8 +731,8 @@
     <details class="card audio">
       <summary>
         <div class="name-row"><h4>AudioChunk</h4><span class="kind">struct · one package of audio</span></div>
-        <p class="role">About 20 ms of samples plus the format they're in, because a new default device may use another one.</p>
-        <span class="loc">network.rs:18</span>
+        <p class="role">Samples plus the format they're in. Leaving the engine, it is always 20 ms at 48 kHz.</p>
+        <span class="loc">network.rs:19</span>
       </summary>
       <div class="body">
         <div class="sect">
@@ -750,8 +750,27 @@
 
     <details class="card audio">
       <summary>
+        <div class="name-row"><h4>Converter</h4><span class="kind">struct · any rate in, 48 kHz out</span></div>
+        <p class="role">Joins Framer and To48k. Runs in NetworkSink's pump thread, so every chunk that leaves the engine is exactly 20 ms at 48 kHz.</p>
+        <span class="loc">converter.rs:6</span>
+      </summary>
+      <div class="body">
+        <div class="sect">
+          <div class="sect-label">fields</div>
+          <div class="field"><span class="k">sample_rate · channels</span><span class="t">u32 · u16</span><span class="d">the format it is set up for</span></div>
+          <div class="field"><span class="k">framer · resampler</span><span class="t">Framer · To48k</span></div>
+        </div>
+        <div class="sect">
+          <div class="sect-label">method</div>
+          <div class="method"><div class="sig">convert(&amp;mut self, chunk: &amp;AudioChunk) → Vec&lt;AudioChunk&gt;</div><div class="desc">zero, one or more 20 ms chunks. Starts over with a new Converter if the chunk's rate or channel count differs. A safety net: a format change already rebuilds the router, and so the sink.</div></div>
+        </div>
+      </div>
+    </details>
+
+    <details class="card audio">
+      <summary>
         <div class="name-row"><h4>Framer</h4><span class="kind">struct · the bucket (NET-4)</span></div>
-        <p class="role">Cuts uneven chunks into exact 20 ms frames and keeps the leftovers. Tested, not connected yet.</p>
+        <p class="role">Cuts uneven chunks into exact 20 ms frames and keeps the leftovers. Used by Converter.</p>
         <span class="loc">framer.rs:1</span>
       </summary>
       <div class="body">
@@ -771,7 +790,7 @@
     <details class="card audio">
       <summary>
         <div class="name-row"><h4>To48k</h4><span class="kind">struct · resampler (NET-4)</span></div>
-        <p class="role">Turns 20 ms at any common sample rate into 20 ms at 48 kHz. Tested, not connected yet.</p>
+        <p class="role">Turns 20 ms at any common sample rate into 20 ms at 48 kHz. Used by Converter.</p>
         <span class="loc">resampler.rs:4</span>
       </summary>
       <div class="body">

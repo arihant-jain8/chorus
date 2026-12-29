@@ -369,13 +369,15 @@ When it's full, `send` **waits** for room and `try_send` returns an error straig
 <details><summary>▶ More</summary>
 
 ```
- capture ─push─► ring buffer ─pop─► PUMP ─► × volume ─► channel ─► phone
-                                  every ~20 ms
+ capture ─push─► ring buffer ─pop─► PUMP ─► × volume ─► Converter ─► channel ─► phone
+                                  every ~20 ms          (48 kHz)
 ```
 
 **Stopping it:** dropping a `JoinHandle` does *not* stop its thread. So `Drop for NetworkSink` sets a `stop` flag, `take()`s the handle out of its `Option` (because `join` needs to own it), and joins. Without this, every router rebuild would leave another pump running.
 
-**The pipe outlives the Router:** `launch()` makes the channel once and each rebuild gets a clone of the sender. Each chunk carries its own sample rate and channel count, because a new default device may use a different format.
+**The pipe outlives the Router:** `launch()` makes the channel once and each rebuild gets a clone of the sender. Each chunk carries its own sample rate and channel count. The rate is always 48 kHz now, but the channel count still follows the device.
+
+**`break 'pump`:** the pump has a `for` loop inside its `while`. A plain `break` leaves only the inner one, so the outer loop gets a name (`'pump: while ...`) and `break 'pump` leaves that.
 </details>
 
 ### Ring buffer (SPSC) ✅
@@ -481,7 +483,7 @@ A `Vec` needs every item to be the same size, and an `OutputSink` and a `Network
 
 <details><summary>▶ More</summary>
 
-**In Chorus (`network.rs`):** `volume_is_applied` pushes four samples through a `NetworkSink` at half volume and checks they come out halved. `chunk_to_bytes` checks the exact bytes a phone receives.
+**In Chorus (`network.rs`):** `volume_is_applied` pushes 20 ms of samples through a `NetworkSink` at half volume and checks they come out halved. `output_is_always_48k` puts 384 kHz audio in and expects 48 kHz out. `chunk_to_bytes` checks the exact bytes a phone receives.
 
 - `#[cfg(test)]` means "only compile this when testing", so it never ends up in the app.
 - `rx.recv_timeout(1s)` instead of `recv()`: a broken pump fails the test rather than hanging it.
@@ -1024,7 +1026,7 @@ It's the same radio-station pattern as State, on its own WebSocket, so audio can
 </details>
 
 ### Matching the sample rate ✅
-**Run the browser's audio engine at the chunks' own rate.** Otherwise the browser converts every chunk separately, and each join leaves a tiny click, about 50 a second, which sounds like static. `openAudio(sampleRate)` in `player.js` rebuilds the engine when the rate changes.
+**Run the browser's audio engine at the chunks' own rate.** Otherwise the browser converts every chunk separately, and each join leaves a tiny click, about 50 a second, which sounds like static. `openAudio(sampleRate)` in `player.js` rebuilds the engine when the rate changes. Since NET-4 the chunks are always 48 kHz, which is also what the player starts with.
 
 ### Feedback loop gotcha ✅
 Listening from a browser on the *same* PC makes Chorus capture its own output and send it round again. The buttons are hidden in the desktop window and on `localhost`, but opening the PC's Wi-Fi address on the PC itself still shows them.
@@ -1042,7 +1044,9 @@ Anything **before** the capture point changes the phone's loudness; the main Win
 
 ## 12. Smaller audio for the phone (NET-4)
 
-**Status:** `framer.rs`, `resampler.rs` and `encoder.rs` are written and tested, but not connected to the app yet. WebRTC comes after.
+**Status:** the Lossless mode works: `Converter` (= `Framer` + `To48k`) runs in the phone sink's pump thread. `Encoder` is written and tested, and waits for WebRTC.
+
+**Why in the engine and not in Tauri?** All audio work lives in the engine, where it can be tested without the app, and both modes start from the same 48 kHz chunks. The pump is a normal thread, so the time-critical audio callbacks aren't slowed down.
 
 ### The whole trip
 **Cut out 20 ms, convert it to 48 kHz, describe it with Opus, send it.**
@@ -1061,7 +1065,7 @@ The sizes are for the Audiocular D07 at 384 kHz stereo, with Opus at 256 kbit/s.
 | Data | ~0.26 Mbit/s | ~3 Mbit/s |
 | Bad Wi-Fi | skips a tiny piece | waits, so it may pause |
 
-"Lossless" means nothing is compressed *after* the conversion to 48 kHz.
+"Lossless" means nothing is compressed *after* the conversion to 48 kHz. Measured 2026-12-30 with the D07 as source: 3.08 Mbit/s, where 384 kHz used to need about 25.
 </details>
 
 ### Framing: the bucket
