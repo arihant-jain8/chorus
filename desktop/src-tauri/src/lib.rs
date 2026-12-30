@@ -1,5 +1,7 @@
 use chorus::app::{Chorus, State};
 use tauri::Emitter;
+
+mod rtc;
 mod server;
 
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/

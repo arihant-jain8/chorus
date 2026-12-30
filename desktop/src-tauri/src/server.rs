@@ -23,6 +23,8 @@ enum ClientCmd {
     SetSinkMute { index: usize, muted: bool },
     SetSourceVolume { volume: f32 },
     SetSourceMute { muted: bool },
+
+    RtcOffer { sdp: String },
 }
 
 #[derive(Clone)]
@@ -37,6 +39,8 @@ pub async fn run_server(
     state_tx: broadcast::Sender<EngineState>,
     audio_tx: broadcast::Sender<Bytes>,
 ) {
+    str0m::crypto::from_feature_flags().install_process_default();
+
     let frontend_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../src");
 
     let app = Router::new()
@@ -80,12 +84,12 @@ fn state_message(state: &EngineState) -> Message {
 }
 
 async fn ws_handler(ws: WebSocketUpgrade, State(app): State<AppState>) -> Response {
-    println!("Establishing WebSocket");
+    println!("Control Connected (/ws)");
     ws.on_upgrade(move |socket| handle_socket(socket, app.chorus, app.state_tx.subscribe()))
 }
 
 async fn audio_handler(ws: WebSocketUpgrade, State(app): State<AppState>) -> Response {
-    println!("Establishing WebSocket");
+    println!("Audio Connected (/audio)");
     ws.on_upgrade(move |socket| handle_audio(socket, app.audio_tx.subscribe()))
 }
 
@@ -114,6 +118,27 @@ async fn handle_socket(
                                 ClientCmd::SetSinkMute {index, muted} => chorus.set_sink_mute(index, muted),
                                 ClientCmd::SetSourceVolume {volume} => chorus.set_source_volume(volume),
                                 ClientCmd::SetSourceMute {muted} => chorus.set_source_mute(muted),
+                                ClientCmd::RtcOffer { sdp } => {
+                                    match crate::rtc::answer_offer(&sdp).await {
+                                        Ok((session, answer)) => {
+                                            let msg = Message::Text(serde_json::json!({"event": "rtc-answer", "payload": answer}).to_string().into());
+                                            match socket.send(msg).await {
+                                                Ok(_) => {
+                                                    tokio::spawn(async move {
+                                                        if let Err(e) = crate::rtc::run(session).await {
+                                                            eprintln!("WebRTC ended: {e}");
+                                                        }
+                                                    });
+                                                },
+                                                Err(e) => {
+                                                    println!("Error sending message to socket while RTC: {e}");
+                                                    break;
+                                                }
+                                            }
+                                        },
+                                        Err(e) => eprintln!("Error establishing RTC: {e}"),
+                                    }
+                                }
                             },
                             Err(e) => eprintln!("Bad message: {e}"),
                         }

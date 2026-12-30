@@ -41,6 +41,7 @@ impl Converter {
                 sample_rate: 48_000,
                 channels: self.channels,
                 samples,
+                opus: None,
             });
         }
 
@@ -57,6 +58,7 @@ mod tests {
             sample_rate,
             channels: 2,
             samples: vec![0.0; numbers],
+            opus: None,
         }
     }
 

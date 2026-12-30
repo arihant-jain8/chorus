@@ -1,0 +1,7 @@
+{
+    "name": "chorus",
+    "private": true,
+    "scripts": {
+        "dev": "bun run --cwd desktop tauri dev"
+    }
+}

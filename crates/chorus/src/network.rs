@@ -13,13 +13,13 @@ use ringbuf::{
     traits::{Consumer, Split},
 };
 
-use crate::converter::Converter;
-use crate::sink::Sink;
+use crate::{converter::Converter, encoder::Encoder, sink::Sink};
 
 pub struct AudioChunk {
     pub sample_rate: u32,
     pub channels: u16,
-    pub samples: Vec<f32>,
+    pub samples: Vec<f32>,     // Lossless (7680 bytes)
+    pub opus: Option<Vec<u8>>, // Low delay (~640 bytes)
 }
 
 pub struct NetworkSink {
@@ -53,9 +53,9 @@ impl NetworkSink {
         let (prod, mut cons) = rb.split();
 
         let pump = thread::spawn(move || {
-            // 1. keep the handle
             let mut scratch = vec![0.0; capacity];
             let mut converter = Converter::new(sample_rate, channels);
+            let mut encoder = Encoder::new(channels, 256_000).ok();
 
             'pump: while !stop_cb.load(Ordering::Relaxed) {
                 thread::sleep(Duration::from_millis(20));
@@ -79,10 +79,14 @@ impl NetworkSink {
                     sample_rate,
                     channels,
                     samples,
+                    opus: None,
                 };
 
                 // 3. NEW: convert to 20ms pieces at 48 kHz, and send each one
-                for out in converter.convert(&chunk) {
+                for mut out in converter.convert(&chunk) {
+                    if let Some(enc) = &mut encoder {
+                        out.opus = enc.encode(&out.samples).ok();
+                    }
                     match tx.try_send(out) {
                         Ok(()) => {}                     // sent
                         Err(TrySendError::Full(_)) => {} // pipe is full; drop this piece
@@ -195,6 +199,7 @@ mod tests {
             sample_rate: 48000,
             channels: 2,
             samples: vec![0.5, -0.25],
+            opus: None,
         };
         let bytes = chunk.to_bytes();
 
