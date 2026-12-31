@@ -96,17 +96,29 @@ under **Unreleased**; it will be split into a tagged `0.1.0` at the first releas
   - The buttons are hidden in the desktop window and on `localhost`, where Chorus would
     capture its own playback and echo.
 
-- **NET-4, Lossless mode.** The phone now always gets exact 20 ms chunks at 48 kHz,
+- **NET-4, Uncompressed mode** (first called Lossless). The phone now always gets exact 20 ms chunks at 48 kHz,
   whatever the default device runs at. `Framer` cuts uneven chunks, `To48k` resamples them
   (`rubato`), and `Converter` joins the two inside `NetworkSink`'s pump thread. With a
   384 kHz device that cut the traffic from about 25 to 3.08 Mbit/s per phone. Tested by
   switching the device's format several times during playback.
-- **NET-4, Opus encoder (not connected yet).** `Encoder` compresses a 20 ms frame
-  (`opus-rs`), for the coming Low delay mode.
+- **NET-4, Low delay mode (2027-01-01).** The phone can now listen over WebRTC with Opus
+  at 256 kbit/s: about 0.26 Mbit/s instead of 3, and a lost packet is skipped rather than
+  waited for.
+  - The pump thread adds an Opus packet (`Encoder`, `opus-rs`) to every chunk, and a second
+    broadcast channel carries the packets to the calls.
+  - `rtc.rs` answers the page's offer, which arrives over `/ws`, and keeps the call alive
+    (`str0m`). `rtc.js` is the page's side of the call.
+  - A **Mode** button on the phone switches between Uncompressed and Low delay, also while
+    playing. The choice is remembered, and Boost works in both.
+  - A small readout shows how much sound the browser holds back and the phone's own delay.
+- **`bun run dev` from the repo root** starts the app.
 - **Diagrams in the theory notes** (`docs/images/`): eight pictures covering sound waves,
   sampling, aliasing, stereo, resampling and Opus, plus a new NET-4 section.
 
 ### Changed
+- **The phone's pump thread wakes every 5 ms instead of 20 (2027-01-01).** Pieces now
+  leave evenly: jitter fell from 16 to 3 ms on the PC, and a Pixel 6a's browser holds
+  back 30 ms of sound instead of 62.
 - **Documentation refresh (2026-12-28).** The architecture map now covers the web
   server, the phone page, the `Sink` trait and `NetworkSink`; README explains phone
   use; outdated sections in FEATURES, ROADMAP and THEORY were rewritten.

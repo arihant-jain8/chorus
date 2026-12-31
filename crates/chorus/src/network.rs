@@ -18,7 +18,7 @@ use crate::{converter::Converter, encoder::Encoder, sink::Sink};
 pub struct AudioChunk {
     pub sample_rate: u32,
     pub channels: u16,
-    pub samples: Vec<f32>,     // Lossless (7680 bytes)
+    pub samples: Vec<f32>,     // Uncompressed (7680 bytes)
     pub opus: Option<Vec<u8>>, // Low delay (~640 bytes)
 }
 
@@ -58,7 +58,7 @@ impl NetworkSink {
             let mut encoder = Encoder::new(channels, 256_000).ok();
 
             'pump: while !stop_cb.load(Ordering::Relaxed) {
-                thread::sleep(Duration::from_millis(20));
+                thread::sleep(Duration::from_millis(5));
 
                 // 1. take whatever the capture has put in the ring buffer
                 let n = cons.pop_slice(&mut scratch);

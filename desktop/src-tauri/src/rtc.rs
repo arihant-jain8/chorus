@@ -1,10 +1,13 @@
+use axum::body::Bytes;
 use std::{error::Error, net::SocketAddr, time::Instant};
 use str0m::{
     Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig,
     change::SdpOffer,
+    format::Codec,
+    media::{Frequency, MediaTime, Mid},
     net::{Protocol, Receive},
 };
-use tokio::net::UdpSocket;
+use tokio::{net::UdpSocket, sync::broadcast};
 
 pub struct Session {
     pub rtc: Rtc,
@@ -27,12 +30,18 @@ pub async fn answer_offer(sdp: &str) -> Result<(Session, String), Box<dyn Error 
     Ok((Session { rtc, socket, addr }, answer.to_sdp_string()))
 }
 
-pub async fn run(session: Session) -> Result<(), Box<dyn Error + Send + Sync>> {
+pub async fn run(
+    session: Session,
+    mut opus_rx: broadcast::Receiver<Bytes>,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
     let Session {
         mut rtc,
         socket,
         addr,
     } = session;
+
+    let mut mid: Option<Mid> = None; // which line of the call carries the audio
+    let mut rtp_time: u64 = 0; // counter
 
     loop {
         // Part A: Do everything the brain (st0rm) asks
@@ -48,6 +57,7 @@ pub async fn run(session: Session) -> Result<(), Box<dyn Error + Send + Sync>> {
                 }
                 Output::Event(event) => match event {
                     Event::Connected => println!("Phone connected over WebRTC"),
+                    Event::MediaAdded(m) => mid = Some(m.mid),
                     Event::IceConnectionStateChange(IceConnectionState::Disconnected) => {
                         println!("Phone disconnected");
                         return Ok(());
@@ -79,9 +89,34 @@ pub async fn run(session: Session) -> Result<(), Box<dyn Error + Send + Sync>> {
                 }
             }
 
+
             // 2. sleep until wake at -> tell the brain the time
             _ = tokio::time::sleep_until(wake_at.into()) => {
                 rtc.handle_input(Input::Timeout(Instant::now()))?
+            }
+
+            // 3. a new 20 ms audio packet is ready
+            res = opus_rx.recv() => {
+                match res {
+                    Ok(packet) => {
+                        if let Some(mid) = mid && let Some(writer) = rtc.writer(mid) {
+                            // which number did both sides agree on for Opus?
+                            let pt = writer
+                                .payload_params()
+                                .find(|p| p.spec().codec == Codec::Opus)
+                                .map(|p| p.pt());
+
+                            if let Some(pt) = pt {
+                                let time = MediaTime::new(rtp_time, Frequency::FORTY_EIGHT_KHZ);
+                                writer.write(pt, Instant::now(), time, &packet[..])?;
+                            }
+
+                            rtp_time += 960;
+                        }
+                    },
+                    Err(broadcast::error::RecvError::Lagged(n)) => rtp_time += n * 960,
+                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                }
             }
         }
     }

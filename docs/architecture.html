@@ -295,12 +295,14 @@
       <h3><span class="dot audio"></span> Phone audio — one more sink, over Wi-Fi</h3>
       <ol class="steps">
         <li class="key">ring buffer <span class="lbl">same fan-out as every sink</span></li>
-        <li class="key">NetworkSink pump thread <span class="lbl">every ~20 ms, ×volume / mute</span></li>
+        <li class="key">NetworkSink pump thread <span class="lbl">every ~5 ms, ×volume / mute</span></li>
         <li class="key">Converter <span class="lbl">exact 20 ms chunks at 48 kHz</span></li>
+        <li class="key">Encoder <span class="lbl">adds an Opus copy to each chunk</span></li>
         <li class="key">sync_channel(8) of AudioChunk</li>
-        <li class="key">forwarder thread <span class="lbl">to_bytes() → broadcast</span></li>
-        <li class="key">/audio WebSocket <span class="lbl">one per listening phone</span></li>
-        <li>player.js queues chunks → phone speaker</li>
+        <li class="key">forwarder thread <span class="lbl">two broadcasts: to_bytes(), and Opus</span></li>
+        <li class="key">Uncompressed: /audio WebSocket <span class="lbl">→ player.js queues chunks</span></li>
+        <li class="key">Low delay: rtc::run <span class="lbl">WebRTC over UDP → the browser decodes</span></li>
+        <li>phone speaker</li>
       </ol>
     </div>
   </div>
@@ -316,7 +318,9 @@
       <tr><td>Ring buffer (one per output)</td><td>capture callback → output callback or pump thread</td><td>100 ms of <code>f32</code></td><td>new samples are dropped. Empty: an <code>OutputSink</code> plays silence, the pump just waits</td></tr>
       <tr><td>Audio channel</td><td>pump thread → forwarder thread</td><td><code>sync_channel(8)</code>, about 160 ms</td><td>the new chunk is dropped</td></tr>
       <tr><td>Audio broadcast</td><td>forwarder → every <code>/audio</code> socket</td><td>16 chunks, about 320 ms</td><td>a slow phone skips the oldest chunks</td></tr>
+      <tr><td>Opus broadcast</td><td>forwarder → every <code>rtc::run</code></td><td>16 packets, about 320 ms</td><td>a slow call skips the oldest packets and moves its timestamp on</td></tr>
       <tr><td><code>nextTime</code> schedule</td><td>player.js → phone speaker</td><td>up to 300 ms</td><td>the new chunk is dropped</td></tr>
+      <tr><td>Jitter buffer</td><td>inside the browser (Low delay)</td><td>chosen by the browser; 30 ms on a Pixel 6a</td><td>the browser decides</td></tr>
     </tbody>
   </table></div>
   <p class="tbl-note">Rule for live audio: late is worse than lost, so every audio queue has a limit. State and volumes are shared directly (<code>Mutex</code>, atomics), not queued.</p>
@@ -328,14 +332,15 @@
       <tr><td>Windows mixer</td><td>mixes all apps into the default device's format</td><td>384 kHz stereo</td></tr>
       <tr><td>CaptureSource</td><td>copies the same <code>f32</code> samples into every ring buffer; no conversion</td><td>15,360 numbers = 61,440 bytes</td></tr>
       <tr><td>OutputSink</td><td>× volume or mute. Runs at the source's rate; Windows converts to the device's own format</td><td>15,360 numbers</td></tr>
-      <tr><td>NetworkSink pump</td><td>× volume or mute</td><td>15,360 numbers (sometimes 23,040: the pump woke late)</td></tr>
+      <tr><td>NetworkSink pump</td><td>× volume or mute</td><td>15,360 numbers at the source's rate; the pump takes whatever is waiting</td></tr>
       <tr><td>Converter</td><td><code>Framer</code> cuts exact 20 ms frames, <code>To48k</code> resamples each to 48 kHz</td><td>1,920 numbers = 7,680 bytes</td></tr>
       <tr><td>to_bytes()</td><td>8-byte header + little-endian <code>f32</code></td><td>7,688 bytes, 3.08 Mbit/s measured (about 25 before the Converter)</td></tr>
       <tr><td>player.js</td><td>bytes → <code>f32</code> → separate L and R → optional boost</td><td>played at 48 kHz; the phone converts to its hardware's rate</td></tr>
-      <tr class="planned"><td>Planned: Low delay mode</td><td><code>Encoder</code> (Opus, 256 kbit/s) over WebRTC, instead of <code>to_bytes()</code></td><td>about 640 bytes, about 0.26 Mbit/s</td></tr>
+      <tr><td>Encoder</td><td>an Opus copy at 256 kbit/s, next to the samples; sent encrypted by <code>str0m</code></td><td>about 640 bytes, about 0.26 Mbit/s</td></tr>
+      <tr class="planned"><td>Planned: Original mode</td><td>the pump's chunk before the Converter, over <code>/audio</code></td><td>61,448 bytes, about 25 Mbit/s</td></tr>
     </tbody>
   </table></div>
-  <p class="tbl-note">Sizes are for a 384 kHz stereo source (Audiocular D07). A 48 kHz source is 8 times smaller until the Converter, which then only cuts frames. For the planned mode, the Encoder is built and tested but WebRTC is not started.</p>
+  <p class="tbl-note">Sizes are for a 384 kHz stereo source (Audiocular D07). A 48 kHz source is 8 times smaller until the Converter, which then only cuts frames.</p>
 
   <p class="h2">What happens to volumes and state</p>
   <div class="tbl"><table>
@@ -354,7 +359,7 @@
   <!-- LAYER 1 -->
   <div class="layer">
     <div class="layer-head"><span class="idx">1</span><span class="name">Frontend (window and phone)</span></div>
-    <p class="layer-path">desktop/src/ — index.html · main.js · transport.js · player.js · styles.css</p>
+    <p class="layer-path">desktop/src/ — index.html · main.js · transport.js · player.js · rtc.js · styles.css</p>
 
     <details class="card control">
       <summary>
@@ -399,7 +404,7 @@
     <details class="card audio">
       <summary>
         <div class="name-row"><h4>player.js</h4><span class="kind">module · phone speaker</span></div>
-        <p class="role">"Tap to listen" and "Boost". Plays the /audio stream on the phone. Hidden in the desktop window and on localhost, where Chorus would capture its own playback.</p>
+        <p class="role">"Tap to listen", "Boost" and "Mode". Plays the sound on the phone, from /audio or from a WebRTC call. Hidden in the desktop window and on localhost, where Chorus would capture its own playback.</p>
         <span class="loc">desktop/src/player.js</span>
       </summary>
       <div class="body">
@@ -407,7 +412,23 @@
           <div class="sect-label">key functions</div>
           <div class="method"><div class="sig">playChunk(data)</div><div class="desc">unpack the bytes, split L/R, and schedule the chunk right after the previous one. Starts 100 ms late; drops chunks once more than 300 ms are queued</div></div>
           <div class="method"><div class="sig">openAudio(sampleRate)</div><div class="desc">build the audio engine at the chunks' own rate: gain (boost) → limiter → trim → speaker. At 1x, chunks skip all three</div></div>
-          <div class="method"><div class="sig">start() · stop()</div><div class="desc">open or close the /audio socket and the audio engine</div></div>
+          <div class="method"><div class="sig">start() · stop()</div><div class="desc">open the audio engine and connect in the chosen mode, or close both</div></div>
+          <div class="method"><div class="sig">startChunks() · startCall()</div><div class="desc">Uncompressed over /audio · Low delay through rtc.js. Each returns a function that hangs up</div></div>
+          <div class="method"><div class="sig">showDelay()</div><div class="desc">the readout under the title: browser cushion and the phone's own output delay</div></div>
+        </div>
+      </div>
+    </details>
+
+    <details class="card audio">
+      <summary>
+        <div class="name-row"><h4>rtc.js</h4><span class="kind">module · the page's side of a call</span></div>
+        <p class="role">Makes the offer, swaps it for an answer over a short /ws connection, and hands the incoming sound to player.js.</p>
+        <span class="loc">desktop/src/rtc.js</span>
+      </summary>
+      <div class="body">
+        <div class="sect">
+          <div class="sect-label">function</div>
+          <div class="method"><div class="sig">openCall(onStream, onLost) → RTCPeerConnection</div><div class="desc">receive-only, with <code>stereo=1</code> added to the offer</div></div>
         </div>
       </div>
     </details>
@@ -418,13 +439,13 @@
   <!-- LAYER 2 -->
   <div class="layer">
     <div class="layer-head"><span class="idx">2</span><span class="name">Tauri bridge and web server</span></div>
-    <p class="layer-path">desktop/src-tauri/src/ — lib.rs · server.rs</p>
+    <p class="layer-path">desktop/src-tauri/src/ — lib.rs · server.rs · rtc.rs</p>
 
     <details class="card control">
       <summary>
         <div class="name-row"><h4>run()</h4><span class="kind">commands + setup</span></div>
         <p class="role">Launches the engine, stores the handle in Tauri's managed state, registers the commands, and starts three helpers: the announcer, the audio forwarder and the web server.</p>
-        <span class="loc">lib.rs:36 · commands from lib.rs:12</span>
+        <span class="loc">lib.rs:38 · commands from lib.rs:14</span>
       </summary>
       <div class="body">
         <div class="sect">
@@ -432,7 +453,7 @@
           <div class="field"><span class="k">let (chorus, events_rx, audio_rx)</span><span class="d">launch() returns the handle, an Event receiver and an AudioChunk receiver</span></div>
           <div class="field"><span class="k">.manage(chorus)</span><span class="d">type-keyed registry; injected into commands</span></div>
           <div class="field"><span class="k">.setup(…)</span><span class="d">spawn the helpers (below)</span></div>
-          <div class="field"><span class="k">state_tx · audio_tx</span><span class="t">broadcast::Sender</span><span class="d">one "radio station" for State, one for audio bytes</span></div>
+          <div class="field"><span class="k">state_tx · audio_tx · opus_tx</span><span class="t">broadcast::Sender</span><span class="d">"radio stations" for State, 48 kHz samples and Opus packets</span></div>
           <div class="field"><span class="k">generate_handler!</span><span class="d">route invoke names → fns</span></div>
         </div>
         <div class="sect">
@@ -446,10 +467,29 @@
         <div class="sect">
           <div class="sect-label">helpers (inside .setup)</div>
           <div class="method"><div class="sig">announcer thread</div><div class="desc">for each Event: read a fresh State, <code>emit("state-changed")</code> to the window, and send it to <code>state_tx</code> for phones. Uses its own clone of the handle, because the original was moved into <code>.manage()</code>.</div></div>
-          <div class="method"><div class="sig">forwarder thread</div><div class="desc">for each AudioChunk: <code>to_bytes()</code> once, then send to <code>audio_tx</code>. With nobody listening the send fails, which is fine.</div></div>
-          <div class="method"><div class="sig">run_server(chorus, state_tx, audio_tx)</div><div class="desc">spawned on Tauri's async runtime</div></div>
+          <div class="method"><div class="sig">forwarder thread</div><div class="desc">for each AudioChunk: <code>to_bytes()</code> once and send to <code>audio_tx</code>, then send the Opus packet to <code>opus_tx</code>. With nobody listening the send fails, which is fine.</div></div>
+          <div class="method"><div class="sig">run_server(chorus, state_tx, audio_tx, opus_tx)</div><div class="desc">spawned on Tauri's async runtime</div></div>
         </div>
         <p class="tip"><b>tauri::State&lt;'_, Chorus&gt;</b> is dependency injection: Tauri looks up the one managed <code>Chorus</code> by type and hands it to each command. The parameter is named <code>chorus</code> (not <code>state</code>) because it <i>is</i> the handle, not the <code>State</code> whiteboard; method calls reach <code>Chorus</code> through Deref.</p>
+      </div>
+    </details>
+
+    <details class="card audio">
+      <summary>
+        <div class="name-row"><h4>rtc.rs</h4><span class="kind">one WebRTC call per listening phone</span></div>
+        <p class="role">Answers the page's offer, then carries messages between the phone and <code>str0m</code>, which knows the WebRTC rules but never touches the network itself.</p>
+        <span class="loc">answer_offer rtc.rs:18 · run rtc.rs:33</span>
+      </summary>
+      <div class="body">
+        <div class="sect">
+          <div class="sect-label">type</div>
+          <div class="field"><span class="k">Session</span><span class="t">rtc · socket · addr</span><span class="d">the brain, our UDP socket and its address</span></div>
+        </div>
+        <div class="sect">
+          <div class="sect-label">functions</div>
+          <div class="method"><div class="sig">answer_offer(sdp) → Result&lt;(Session, String)&gt;</div><div class="desc">open a UDP socket on a free port, tell <code>str0m</code> its address, and write the answer</div></div>
+          <div class="method"><div class="sig">run(session, opus_rx)</div><div class="desc">its own tokio task for the whole call. Do what <code>str0m</code> asks, then wait for a UDP packet, a timer or a new Opus packet. Ends when the phone is gone</div></div>
+        </div>
       </div>
     </details>
 
@@ -457,7 +497,7 @@
       <summary>
         <div class="name-row"><h4>server.rs</h4><span class="kind">axum web server · port 7878</span></div>
         <p class="role">Serves the page to phones and keeps two WebSockets open per listening phone. No login yet, so anyone on the network can use it.</p>
-        <span class="loc">run_server server.rs:35 · handle_socket server.rs:92 · handle_audio server.rs:141</span>
+        <span class="loc">run_server server.rs:38 · handle_socket server.rs:101 · handle_audio server.rs:173</span>
       </summary>
       <div class="body">
         <div class="sect">
@@ -469,7 +509,7 @@
         <div class="sect">
           <div class="sect-label">types</div>
           <div class="field"><span class="k">AppState</span><span class="t">{ chorus, state_tx, audio_tx }</span><span class="d">cloned into each handler</span></div>
-          <div class="field"><span class="k">ClientCmd</span><span class="t">enum, tagged by "cmd"</span><span class="d">set_sink_volume · set_sink_mute · set_source_volume · set_source_mute</span></div>
+          <div class="field"><span class="k">ClientCmd</span><span class="t">enum, tagged by "cmd"</span><span class="d">set_sink_volume · set_sink_mute · set_source_volume · set_source_mute · rtc_offer</span></div>
         </div>
         <div class="sect">
           <div class="sect-label">tasks (one per connection)</div>
@@ -722,7 +762,7 @@
         </div>
         <div class="sect">
           <div class="sect-label">methods</div>
-          <div class="method"><div class="sig">new(name, sample_rate, channels, capacity, initial_volume, tx) → (NetworkSink, HeapProd&lt;f32&gt;)</div><div class="desc">spawn the pump: every ~20 ms, pop → ×volume → <code>Converter</code> → <code>try_send</code> each 48 kHz AudioChunk. Full channel → drop the chunk; closed channel → raise <code>dead</code> and stop.</div></div>
+          <div class="method"><div class="sig">new(name, sample_rate, channels, capacity, initial_volume, tx) → (NetworkSink, HeapProd&lt;f32&gt;)</div><div class="desc">spawn the pump: every ~5 ms, pop → ×volume → <code>Converter</code> → <code>Encoder</code> → <code>try_send</code> each 48 kHz AudioChunk. Full channel → drop the chunk; closed channel → raise <code>dead</code> and stop.</div></div>
           <div class="method"><div class="sig">Drop</div><div class="desc">set <code>stop</code>, then join, so router rebuilds never leave old pumps running</div></div>
         </div>
       </div>
@@ -732,7 +772,7 @@
       <summary>
         <div class="name-row"><h4>AudioChunk</h4><span class="kind">struct · one package of audio</span></div>
         <p class="role">Samples plus the format they're in. Leaving the engine, it is always 20 ms at 48 kHz.</p>
-        <span class="loc">network.rs:19</span>
+        <span class="loc">network.rs:18</span>
       </summary>
       <div class="body">
         <div class="sect">
@@ -811,7 +851,7 @@
     <details class="card audio">
       <summary>
         <div class="name-row"><h4>Encoder</h4><span class="kind">struct · Opus (NET-4)</span></div>
-        <p class="role">Compresses one 20 ms frame at 48 kHz into a small packet, about 640 bytes at 256 kbit/s. For the Low delay mode. Tested, not connected yet.</p>
+        <p class="role">Compresses one 20 ms frame at 48 kHz into a small packet, about 640 bytes at 256 kbit/s. Runs in the pump thread, for the Low delay mode.</p>
         <span class="loc">encoder.rs:5</span>
       </summary>
       <div class="body">

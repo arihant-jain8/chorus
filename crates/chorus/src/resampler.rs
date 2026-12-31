@@ -46,6 +46,7 @@ impl To48k {
         };
         let input = InterleavedSlice::new(frame, self.channels, self.frames_in)
             .expect("frame has the wrong size");
+
         inner
             .process(&input, None)
             .expect("resampling failed")

@@ -32,12 +32,14 @@ struct AppState {
     chorus: Chorus,
     state_tx: broadcast::Sender<EngineState>,
     audio_tx: broadcast::Sender<Bytes>,
+    opus_tx: broadcast::Sender<Bytes>,
 }
 
 pub async fn run_server(
     chorus: Chorus,
     state_tx: broadcast::Sender<EngineState>,
     audio_tx: broadcast::Sender<Bytes>,
+    opus_tx: broadcast::Sender<Bytes>,
 ) {
     str0m::crypto::from_feature_flags().install_process_default();
 
@@ -51,6 +53,7 @@ pub async fn run_server(
             chorus,
             state_tx,
             audio_tx,
+            opus_tx,
         });
 
     let listener = match TcpListener::bind(format!("0.0.0.0:{}", PORT)).await {
@@ -85,7 +88,9 @@ fn state_message(state: &EngineState) -> Message {
 
 async fn ws_handler(ws: WebSocketUpgrade, State(app): State<AppState>) -> Response {
     println!("Control Connected (/ws)");
-    ws.on_upgrade(move |socket| handle_socket(socket, app.chorus, app.state_tx.subscribe()))
+    ws.on_upgrade(move |socket| {
+        handle_socket(socket, app.chorus, app.state_tx.subscribe(), app.opus_tx)
+    })
 }
 
 async fn audio_handler(ws: WebSocketUpgrade, State(app): State<AppState>) -> Response {
@@ -97,6 +102,7 @@ async fn handle_socket(
     mut socket: WebSocket,
     chorus: Chorus,
     mut rx: broadcast::Receiver<EngineState>,
+    opus_tx: broadcast::Sender<Bytes>,
 ) {
     if socket
         .send(state_message(&chorus.get_state()))
@@ -124,8 +130,9 @@ async fn handle_socket(
                                             let msg = Message::Text(serde_json::json!({"event": "rtc-answer", "payload": answer}).to_string().into());
                                             match socket.send(msg).await {
                                                 Ok(_) => {
+                                                    let opus_rx = opus_tx.subscribe();
                                                     tokio::spawn(async move {
-                                                        if let Err(e) = crate::rtc::run(session).await {
+                                                        if let Err(e) = crate::rtc::run(session, opus_rx).await {
                                                             eprintln!("WebRTC ended: {e}");
                                                         }
                                                     });

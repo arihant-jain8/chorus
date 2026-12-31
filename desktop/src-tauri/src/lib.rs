@@ -47,6 +47,9 @@ pub fn run() {
     let (audio_tx, _) = tokio::sync::broadcast::channel::<axum::body::Bytes>(16);
     let audio_tx_forwarder = audio_tx.clone();
 
+    let (opus_tx, _) = tokio::sync::broadcast::channel::<axum::body::Bytes>(16);
+    let opus_tx_forwarder = opus_tx.clone();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(chorus) // hand the handle to Tauri
@@ -75,11 +78,23 @@ pub fn run() {
             // FORWARDER thread: engine audio -> bytes -> every listening phone
             std::thread::spawn(move || {
                 for chunk in audio_rx {
+                    // Uncompressed 48 kHz audio
                     let _ = audio_tx_forwarder.send(chunk.to_bytes().into());
+
+                    // Compressed 48 kHz audio - low delay
+                    if let Some(packet) = chunk.opus {
+                        // println!("opus: {} bytes", packet.len());
+                        let _ = opus_tx_forwarder.send(packet.into());
+                    }
                 }
             });
 
-            tauri::async_runtime::spawn(server::run_server(chorus_server, state_tx, audio_tx));
+            tauri::async_runtime::spawn(server::run_server(
+                chorus_server,
+                state_tx,
+                audio_tx,
+                opus_tx,
+            ));
 
             Ok(())
         })

@@ -213,16 +213,19 @@ per-app capture plus the PAR-3 mixer.
   the router is built, and its channel outlives router rebuilds.
 - **NET-3 ✅ (2026-12-28): phone as a speaker.** Raw PCM over an `/audio` WebSocket into a
   Web Audio player with a 100 ms cushion.
-- **NET-4 (next): WebRTC + Opus.** Built for low delay, and Opus needs a small fraction of
+- **NET-4 (in progress): WebRTC + Opus.** Built for low delay, and Opus needs a small fraction of
   raw PCM's bandwidth. Signaling (exchanging the connection details) can reuse `/ws`.
   Checked 2026-12-28 in desktop Chrome: a receive-only connection works from a plain
-  `http` page; Safari and phones are untested. The browser hides its IP behind a `.local`
+  `http` page. It works on a Pixel 6a too (2027-01-01); Safari is untested. The browser hides its IP behind a `.local`
   name, so the PC must learn the address from incoming packets. Opus takes 48 kHz at
   most and not 44.1 kHz, so the phone's copy needs resampling (`rubato`) first. The same
-  resampler cut `/audio` from about 25 Mbit/s per phone (384 kHz source) to about 3. **Decided 2026-12-30: two modes**,
-  "Low delay" (Opus over WebRTC) and "Lossless" (48 kHz samples over `/audio`).
-  Lossless works since 2026-12-30: `Converter` runs in `NetworkSink`'s pump thread.
-  `Encoder` is ready but not connected. Next: WebRTC.
+  resampler cut `/audio` from about 25 Mbit/s per phone (384 kHz source) to about 3. **Three modes
+  (decided 2026-12-30 and 2027-01-01):** "Low delay" (Opus over WebRTC), "Uncompressed"
+  (48 kHz samples over `/audio`) and "Original" (samples at the device's own rate, not
+  converted; about 25 Mbit/s at 384 kHz). Uncompressed works since 2026-12-30: `Converter`
+  runs in `NetworkSink`'s pump thread. Low delay and the Mode button work since
+  2027-01-01. Next: Original mode. To cut the delay further: 10 ms pieces instead of 20,
+  at the price of twice as many packets.
 - **NET-5: tight sync with local speakers.** Timestamped frames, a shared clock, and
   scheduling to a target delay; reuses RES-2 drift correction. The hardest item here.
 - **NET-6: several phones.** Each with its own sink and volume (today they all share the

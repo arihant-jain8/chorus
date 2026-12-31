@@ -117,7 +117,7 @@ You don't call the speaker. **The speaker calls you.** `build_output_stream(conf
 
 Chorus sizes each ring buffer for about **100 ms** of audio (`app.rs`, "creating a capacity for 100ms of buffer"). That's enough slack to survive a hiccup, and small enough that video and audio still feel in sync.
 
-**The phone adds more on top:** up to ~20 ms waiting for the pump thread, a 100 ms cushion in the browser, plus Wi-Fi and the phone's own audio delay. That's why it plays a moment behind the PC.
+**The phone adds more on top:** about 20 ms to fill a piece, a cushion in the browser (30 to 130 ms, depending on the mode), plus Wi-Fi and the phone's own audio delay. That's why it plays a moment behind the PC. Section 12 has the measurements.
 </details>
 
 ### Xrun (underrun / overrun) ✅
@@ -370,7 +370,7 @@ When it's full, `send` **waits** for room and `try_send` returns an error straig
 
 ```
  capture ─push─► ring buffer ─pop─► PUMP ─► × volume ─► Converter ─► channel ─► phone
-                                  every ~20 ms          (48 kHz)
+                                  every ~5 ms           (48 kHz)
 ```
 
 **Stopping it:** dropping a `JoinHandle` does *not* stop its thread. So `Drop for NetworkSink` sets a `stop` flag, `take()`s the handle out of its `Option` (because `join` needs to own it), and joins. Without this, every router rebuild would leave another pump running.
@@ -1044,7 +1044,7 @@ Anything **before** the capture point changes the phone's loudness; the main Win
 
 ## 12. Smaller audio for the phone (NET-4)
 
-**Status:** the Lossless mode works: `Converter` (= `Framer` + `To48k`) runs in the phone sink's pump thread. `Encoder` is written and tested, and waits for WebRTC.
+**Status:** Uncompressed and Low delay both work, and a button on the phone switches between them. `Converter` (= `Framer` + `To48k`) runs in the phone sink's pump thread, and `Encoder` adds an Opus packet to every chunk. Original is planned.
 
 **Why in the engine and not in Tauri?** All audio work lives in the engine, where it can be tested without the app, and both modes start from the same 48 kHz chunks. The pump is a normal thread, so the time-critical audio callbacks aren't slowed down.
 
@@ -1057,15 +1057,15 @@ Anything **before** the capture point changes the phone's loudness; the main Win
 
 The sizes are for the Audiocular D07 at 384 kHz stereo, with Opus at 256 kbit/s. Packet sizes vary a little; this one was 641 bytes. In total, the Wi-Fi carries about **96 times less** than the D07 produces.
 
-**Two modes, both kept (decided 2026-12-30):**
+**Three modes:**
 
-| | Low delay | Lossless |
-|---|---|---|
-| Path | `Framer` → `To48k` → `Encoder` → WebRTC | `Framer` → `To48k` → `/audio` WebSocket |
-| Data | ~0.26 Mbit/s | ~3 Mbit/s |
-| Bad Wi-Fi | skips a tiny piece | waits, so it may pause |
+| | Low delay | Uncompressed | Original (planned) |
+|---|---|---|---|
+| Path | `Framer` → `To48k` → `Encoder` → WebRTC | `Framer` → `To48k` → `/audio` WebSocket | no conversion → `/audio` WebSocket |
+| Data | ~0.26 Mbit/s | ~3 Mbit/s | ~25 Mbit/s at 384 kHz |
+| Bad Wi-Fi | skips a tiny piece | waits, so it may pause | the same, and more likely |
 
-"Lossless" means nothing is compressed *after* the conversion to 48 kHz. Measured 2026-12-30 with the D07 as source: 3.08 Mbit/s, where 384 kHz used to need about 25.
+**Why not "Lossless"?** Because converting to 48 kHz drops everything above about 24 kHz. That's beyond human hearing, but it is a loss. Original keeps it, although most phones convert to their own rate anyway. Uncompressed measured 2026-12-30 with the D07 as source: 3.08 Mbit/s, where 384 kHz used to need about 25.
 </details>
 
 ### Framing: the bucket
@@ -1129,6 +1129,75 @@ These are real values from a test sound at 256 kbit/s. They were decoded on the 
 </details>
 
 ---
+
+### WebRTC: a phone call for sound ✅
+**Browsers don't let a page use plain UDP, but they do offer WebRTC, which runs on top of it.** TCP (`/audio`) waits for lost data. For live sound, skipping 20 ms is better than waiting.
+
+<details><summary>▶ More</summary>
+
+```
+ PHONE                                        PC
+   │ ── 1. offer, over /ws ─────────────────► │  "I want to receive audio, I speak Opus"
+   │ ◄────────────────── 2. answer, over /ws ─ │  "OK. Here's my address and password"
+   │ ◄─ 3. knock, knock (UDP) ──────────────► │  does this address work?
+   │ ◄═ 4. agree on encryption keys ════════► │
+   │ ◄═ 5. an Opus packet every 20 ms ═══════ │  🔊
+```
+
+| Step | Official name |
+|---|---|
+| 1, 2 | **signaling**; the messages are **SDP** |
+| 3 | **ICE**; an address we can be reached at is a **candidate** |
+| 4 | **DTLS** |
+| 5 | **RTP**, encrypted as **SRTP** |
+
+- **Signaling goes over TCP** because it's sent once and must arrive.
+- **The phone knocks first.** Browsers usually hide the phone's IP, so the PC learns it from the first packet.
+- **`stereo=1`** is added to the offer in `rtc.js`. Browsers decode Opus as mono unless asked.
+- **The timestamp counts moments, not numbers:** +960 per 20 ms packet, because left and right play together. A jump of 1,920 tells the phone that one packet is missing.
+</details>
+
+### Sans-IO: the brain and the postman ✅
+**`str0m` knows the WebRTC rules but never touches the network or the clock.** `rtc::run` does that for it, like a postman for someone who can't leave the house. 📮
+
+<details><summary>▶ More</summary>
+
+```
+ loop {
+   A. ask the brain "what should I do?"      poll_output()
+        Transmit → send this packet            → ask again
+        Event    → news: connected, gone...    → ask again
+        Timeout  → nothing now, wake me at t   → go to B
+   B. wait for whichever comes first         tokio::select!
+        a UDP packet   → handle_input(Receive)
+        the time is up → handle_input(Timeout)
+        a new piece    → writer.write(...)     → comes back encrypted, as a Transmit
+ }
+```
+
+**Gotchas we hit:**
+- `let _ = socket.send_to(...)` without `.await` sends nothing, and `let _ =` hides the compiler's warning.
+- `break` leaves only the inner loop, so a finished call needs `return`.
+- Bad packets get `continue`, not `?`: anyone on the Wi-Fi can send junk to the port, and that shouldn't end the music.
+- Each call gets its own `opus_tx.subscribe()`, made *before* `tokio::spawn`, so the sender isn't moved into the first call.
+</details>
+
+### Jitter: why an uneven sender costs delay ✅
+**Jitter means packets don't arrive evenly. The browser protects itself by holding back more sound.** Like a bus that sometimes comes after 5 minutes and sometimes after 35: you leave home much earlier. 🚌
+
+<details><summary>▶ More</summary>
+
+The pump used to sleep 20 ms and *then* work, so each lap took longer than 20 ms, and now and then two pieces left at once. Sleeping 5 ms fixed that. The piece size didn't change, because `Framer` still waits for a full 20 ms.
+
+| Pump sleeps | Jitter (PC) | Cushion (PC) | Cushion (Pixel 6a) |
+|---|---|---|---|
+| 20 ms | 16 ms | 98 ms | 62 ms |
+| 5 ms | 3 ms | 69 ms | **30 ms** |
+
+Asking the browser for a smaller cushion (`jitterBufferTarget = 0`) changed nothing. A steadier sender did.
+
+**Where the delay goes in Low delay (partly estimated):** 20 ms to fill a piece + up to 5 ms in the pump + a few ms of Wi-Fi + 30 ms cushion + about 27 ms in the phone = roughly 80 to 90 ms.
+</details>
 
 ## Further reading
 
